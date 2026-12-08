@@ -49,3 +49,8 @@ resource "github_repository_ruleset" "run_postmortem_main" {
     }
   }
 }
+
+resource "github_app_installation_repository" "run_postmortem" {
+  installation_id = var.provisioning_app_installation_id
+  repository      = github_repository.run_postmortem.name
+}
