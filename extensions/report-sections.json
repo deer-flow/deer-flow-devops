@@ -1,0 +1,13 @@
+{
+  "repository": "deerflow-extension-report-sections",
+  "host_ref": "v2.2.0",
+  "source": {
+    "repository": "bytedance/deer-flow",
+    "ref": "58fc5bd5b8e6ea46538e9481ba06ca2a46e14e2a",
+    "path": "examples/deerflow-extension-report-sections"
+  },
+  "legacy_host_test": {
+    "path": "backend/tests/test_report_sections_extension.py",
+    "source_path": "examples/deerflow-extension-report-sections"
+  }
+}
