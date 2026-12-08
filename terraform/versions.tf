@@ -8,11 +8,6 @@ terraform {
   }
 }
 
-variable "maintainer" {
-  description = "GitHub login of the pilot extension maintainer"
-  type        = string
-}
-
 provider "github" {
   owner = "deer-flow"
 }
