@@ -1,0 +1,9 @@
+{
+  "repository": "deerflow-extension-run-postmortem",
+  "host_ref": "c91576fead144d83f80edeeb25538a01bfe60f33",
+  "source": {
+    "repository": "bytedance/deer-flow",
+    "ref": "c91576fead144d83f80edeeb25538a01bfe60f33",
+    "path": "examples/deerflow-extension-run-postmortem"
+  }
+}
