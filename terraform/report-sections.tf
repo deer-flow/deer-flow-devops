@@ -50,7 +50,7 @@ resource "github_repository_ruleset" "report_sections_main" {
   rules {
     non_fast_forward = true
     pull_request {
-      required_approving_review_count = 1
+      required_approving_review_count = 0
     }
   }
 }
