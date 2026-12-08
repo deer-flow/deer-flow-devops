@@ -51,9 +51,15 @@ jobs:
         working-directory: host/backend
         run: |
           uv run --no-sync python - <<'PY'
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+
           from deerflow.extensions.loader import ExtensionSpec, load_extensions
           from deerflow.extensions.plugin_tools import build_plugin_tools, plugin_tool_name
-          loaded, diagnostics = load_extensions([ExtensionSpec(use='deerflow_extension_report_sections:install', config={'enabled': True})])
+          with TemporaryDirectory() as directory:
+              config = {'enabled': True, 'storage_path': str(Path(directory) / 'sections.sqlite')}
+              spec = ExtensionSpec(use='deerflow_extension_report_sections:install', config=config)
+              loaded, diagnostics = load_extensions([spec])
           assert not diagnostics, diagnostics
           assert [tool.name for tool in build_plugin_tools(loaded)] == [plugin_tool_name('community.report-sections', 'save_section')]
           PY
