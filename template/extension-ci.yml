@@ -13,11 +13,11 @@ permissions:
 
 jobs:
   compatible-release:
-    uses: bytedance/deer-flow/.github/workflows/extension-reusable-ci.yml@PINNED_HOST_COMMIT
+    uses: deer-flow/deer-flow-devops/.github/workflows/extension-reusable-ci.yml@PINNED_DEVOPS_COMMIT
     with:
       host_ref: v2.2.0
   current-main:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    uses: bytedance/deer-flow/.github/workflows/extension-reusable-ci.yml@PINNED_HOST_COMMIT
+    uses: deer-flow/deer-flow-devops/.github/workflows/extension-reusable-ci.yml@PINNED_DEVOPS_COMMIT
     with:
       host_ref: main
