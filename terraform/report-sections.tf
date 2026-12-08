@@ -17,9 +17,15 @@ resource "github_team" "report_sections" {
 }
 
 resource "github_team_membership" "report_sections" {
+  for_each = toset(["zhfeng"])
   team_id  = github_team.report_sections.id
-  username = var.maintainer
+  username = each.key
   role     = "maintainer"
+}
+
+moved {
+  from = github_team_membership.report_sections
+  to   = github_team_membership.report_sections["zhfeng"]
 }
 
 resource "github_team_repository" "report_sections" {
