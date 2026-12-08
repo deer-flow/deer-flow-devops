@@ -7,6 +7,11 @@ on:
         description: Extension manifest ID
         required: true
         type: string
+      authorize_app:
+        description: Grant the provisioning App access before seeding
+        required: false
+        default: false
+        type: boolean
   workflow_dispatch:
     inputs:
       extension_id:
@@ -46,6 +51,46 @@ jobs:
             echo "::error::Set PROVISIONING_APP_ID and PROVISIONING_APP_PRIVATE_KEY in the provisioning environment."
             exit 1
           fi
+      - name: Grant the provisioning App access to the target repository
+        if: inputs.authorize_app
+        env:
+          APP_INSTALLATION_ID: ${{ vars.PROVISIONING_APP_INSTALLATION_ID }}
+          APP_REPO_ACCESS_TOKEN: ${{ secrets.PROVISIONING_APP_REPO_ACCESS_TOKEN }}
+          REPOSITORY: ${{ steps.manifest.outputs.repository }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from urllib.error import HTTPError
+          from urllib.request import Request, urlopen
+
+          installation = os.environ["APP_INSTALLATION_ID"]
+          token = os.environ["APP_REPO_ACCESS_TOKEN"]
+          if not re.fullmatch(r"[0-9]+", installation) or not token:
+              raise SystemExit(
+                  "Set PROVISIONING_APP_INSTALLATION_ID and PROVISIONING_APP_REPO_ACCESS_TOKEN "
+                  "in the provisioning environment."
+              )
+          repo = os.environ["REPOSITORY"]
+          api = "https://api.github.com"
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2026-03-10",
+          }
+          with urlopen(Request(f"{api}/repos/deer-flow/{repo}", headers=headers), timeout=30) as response:
+              repo_id = json.load(response)["id"]
+
+          url = f"{api}/user/installations/{installation}/repositories/{repo_id}"
+          try:
+              with urlopen(Request(url, method="PUT", headers=headers), timeout=30) as response:
+                  if response.status != 204:
+                      raise SystemExit(f"Unexpected App authorization status: {response.status}")
+          except HTTPError as error:
+              if error.code != 304:
+                  raise SystemExit(f"App authorization failed: HTTP {error.code}") from None
+          PY
       - uses: actions/create-github-app-token@v2
         id: app-token
         with:
