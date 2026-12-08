@@ -1,0 +1,36 @@
+name: Seed report sections repository
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Reviewed DeerFlow commit SHA to import
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  seed:
+    runs-on: ubuntu-latest
+    environment: provisioning
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: bytedance/deer-flow
+          ref: ${{ inputs.source_ref }}
+          path: host
+          persist-credentials: false
+      - uses: actions/create-github-app-token@v2
+        id: app-token
+        with:
+          app-id: ${{ vars.PROVISIONING_APP_ID }}
+          private-key: ${{ secrets.PROVISIONING_APP_PRIVATE_KEY }}
+          owner: deer-flow
+          repositories: deerflow-extension-report-sections
+      - name: Open import pull request
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: bash scripts/seed_report_sections.sh "$GITHUB_WORKSPACE/host"
