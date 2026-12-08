@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   verify:
-    uses: bytedance/deer-flow/.github/workflows/extension-reusable-ci.yml@PINNED_HOST_COMMIT
+    uses: deer-flow/deer-flow-devops/.github/workflows/extension-reusable-ci.yml@PINNED_DEVOPS_COMMIT
     with:
       host_ref: v2.2.0
 
