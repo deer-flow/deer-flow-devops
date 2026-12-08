@@ -1,6 +1,12 @@
 name: Seed extension repository
 
 on:
+  workflow_call:
+    inputs:
+      extension_id:
+        description: Extension manifest ID
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       extension_id:

@@ -1,0 +1,58 @@
+name: Seed extensions after Terraform Apply
+
+on:
+  push:
+    branches: [main]
+    paths: ['extensions/*.json']
+
+permissions:
+  contents: read
+
+jobs:
+  wait-for-apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      extensions: ${{ steps.manifests.outputs.extensions }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find newly added extension declarations
+        id: manifests
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          paths = subprocess.check_output(
+              ["git", "diff", "--name-only", "-z", "--diff-filter=A", os.environ["BEFORE"], os.environ["GITHUB_SHA"], "--", "extensions/"],
+              text=True,
+          ).split("\0")
+          ids = [Path(path).stem for path in paths if re.fullmatch(r"extensions/[a-z0-9]+(?:-[a-z0-9]+)*\.json", path)]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("extensions=" + json.dumps(ids), file=output)
+          PY
+      - name: Wait for the matching Terraform run to apply
+        if: steps.manifests.outputs.extensions != '[]'
+        env:
+          HCP_TERRAFORM_WORKSPACE_ID: ${{ vars.HCP_TERRAFORM_WORKSPACE_ID }}
+          HCP_TERRAFORM_TOKEN: ${{ secrets.HCP_TERRAFORM_TOKEN }}
+        run: python3 scripts/wait_for_terraform_apply.py
+
+  seed:
+    needs: wait-for-apply
+    if: needs.wait-for-apply.outputs.extensions != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        extension_id: ${{ fromJSON(needs.wait-for-apply.outputs.extensions) }}
+    uses: ./.github/workflows/seed-report-sections.yml
+    with:
+      extension_id: ${{ matrix.extension_id }}
