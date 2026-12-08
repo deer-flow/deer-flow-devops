@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+source_checkout="${1:?Source checkout required}"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+devops_commit="$(git -C "$script_dir/.." rev-parse HEAD)"
+target_repo="deer-flow/${REPOSITORY:?Repository required}"
+branch="bootstrap/import-source"
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+
+gh auth setup-git
+gh repo clone "$target_repo" "$scratch/repository" -- --quiet
+cd "$scratch/repository"
+if [[ "$(git ls-files)" != README.md ]]; then
+    printf '%s\n' 'Target must contain only the initial README. Skipping import.'
+    exit 0
+fi
+if git ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null; then
+    printf '%s\n' "Import branch $branch already exists. Review it before retrying."
+    exit 0
+else
+    status=$?
+    if [[ "$status" != 2 ]]; then
+        exit "$status"
+    fi
+fi
+
+git switch -c "$branch"
+git config user.name 'DeerFlow Extension Provisioner'
+git config user.email 'extension-provisioner@users.noreply.github.com'
+if [[ "$SOURCE_PATH" == . ]]; then
+    git -C "$source_checkout" archive HEAD | tar -x -C .
+else
+    git -C "$source_checkout" archive "HEAD:$SOURCE_PATH" | tar -x -C .
+fi
+test -f pyproject.toml
+
+if [[ -n "$LEGACY_TEST_PATH" ]]; then
+    mkdir -p tests
+    suite="tests/${LEGACY_TEST_PATH##*/}"
+    git -C "$source_checkout" show "HEAD:$LEGACY_TEST_PATH" > "$suite"
+    python3 - "$suite" "$LEGACY_TEST_SOURCE" <<'PY'
+import sys
+from pathlib import Path
+
+suite = Path(sys.argv[1])
+source = suite.read_text()
+original = f'Path(__file__).resolve().parents[2] / "{sys.argv[2]}"'
+if original not in source:
+    raise SystemExit("Legacy test suite does not match the expected source layout")
+suite.write_text(source.replace(original, 'Path(__file__).resolve().parents[1]'))
+PY
+fi
+
+mkdir -p .github/workflows
+for workflow in ci release; do
+    destination=".github/workflows/$workflow.yml"
+    if [[ -e "$destination" ]]; then
+        echo "Source already provides $destination"
+        exit 1
+    fi
+    sed -e "s/@PINNED_DEVOPS_COMMIT/@$devops_commit/g" \
+        -e "s#host_ref: v2.2.0#host_ref: $HOST_REF#g" \
+        "$script_dir/../template/extension-$workflow.yml" > "$destination"
+done
+git add -A
+git commit -m "Import extension source and automation"
+git push -u origin "$branch"
+gh pr create --draft --repo "$target_repo" --base main --head "$branch" \
+    --title 'Import extension source' --body 'Review the imported source, integration checks and release configuration.'
