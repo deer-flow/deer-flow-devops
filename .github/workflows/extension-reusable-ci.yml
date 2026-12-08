@@ -63,6 +63,6 @@ jobs:
           assert not diagnostics, diagnostics
           assert [tool.name for tool in build_plugin_tools(loaded)] == [plugin_tool_name('community.report-sections', 'save_section')]
           PY
-      - name: Run host integration tests against extension source
+      - name: Run integration tests from the extension checkout
         working-directory: host
-        run: uv run --project backend --no-sync python -m pytest backend/tests/test_report_sections_extension.py -q
+        run: uv run --project backend --no-sync python -m pytest examples/deerflow-extension-report-sections/tests -q
