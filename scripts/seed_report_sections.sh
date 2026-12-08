@@ -4,7 +4,7 @@ set -euo pipefail
 # Run from a trusted governance checkout with a checked-out DeerFlow source ref.
 source_checkout="${1:?DeerFlow checkout required}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-host_commit="$(git -C "$source_checkout" rev-parse HEAD)"
+devops_commit="$(git -C "$script_dir/.." rev-parse HEAD)"
 target_repo="deer-flow/deerflow-extension-report-sections"
 branch="bootstrap/report-sections"
 scratch="$(mktemp -d)"
@@ -33,14 +33,14 @@ PY
 mkdir -p .github/workflows
 cp "$script_dir/../template/extension-ci.yml" .github/workflows/ci.yml
 cp "$script_dir/../template/extension-release.yml" .github/workflows/release.yml
-python3 - "$host_commit" <<'PY'
+python3 - "$devops_commit" <<'PY'
 import sys
 from pathlib import Path
 
 for path in (Path('.github/workflows/ci.yml'), Path('.github/workflows/release.yml')):
     copy = path.read_text()
-    assert '@PINNED_HOST_COMMIT' in copy
-    path.write_text(copy.replace('@PINNED_HOST_COMMIT', '@' + sys.argv[1]))
+    assert '@PINNED_DEVOPS_COMMIT' in copy
+    path.write_text(copy.replace('@PINNED_DEVOPS_COMMIT', '@' + sys.argv[1]))
 PY
 git add -A
 git commit -m "Import report sections extension and automation"
