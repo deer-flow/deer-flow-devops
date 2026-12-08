@@ -1,8 +1,8 @@
 # Extension repository automation pilot
 
-This directory is the proposed `deer-flow-devops` repository. The first managed
-repository is `deerflow-extension-report-sections`. It owns repository settings
-and reusable CI, while each extension owns its source and releases.
+`deer-flow-devops` manages repository settings and reusable CI. Each extension
+owns its source and releases. The first managed repository is
+`deerflow-extension-report-sections`.
 
 ## Provision
 
@@ -22,6 +22,8 @@ The provisioning App needs organization repository administration plus contents
 and pull request write access to the new repository. The protected workflow
 holds its private key; extension PRs receive no provisioning credentials.
 
-The seed script pins reusable workflow calls to the reviewed source commit SHA.
+The seed script pins reusable workflow calls to the commit of this DevOps
+checkout. The seed workflow's `source_ref` separately selects the DeerFlow
+commit to import.
 The extension CI checks the wheel and runs the host integration suite at a pinned
 DeerFlow ref. A scheduled call tests against `main` to find future breakage.
