@@ -7,12 +7,17 @@ on:
         description: DeerFlow ref to validate against
         required: true
         type: string
+      test_path:
+        description: Pytest target relative to the extension checkout
+        required: false
+        type: string
+        default: tests
 
 permissions:
   contents: read
 
 jobs:
-  report-sections:
+  integration:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -23,12 +28,12 @@ jobs:
           ref: ${{ inputs.host_ref }}
           path: host
           persist-credentials: false
-      - name: Check out extension under host test path
+      - name: Check out extension
         uses: actions/checkout@v6
         with:
           repository: ${{ github.repository }}
           ref: ${{ github.sha }}
-          path: host/examples/deerflow-extension-report-sections
+          path: extension
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
@@ -41,13 +46,14 @@ jobs:
         run: uv sync --locked --group dev
       - name: Check extension wheel and API range
         working-directory: host
-        run: uv run --project backend --no-sync python scripts/check_extension.py examples/deerflow-extension-report-sections
+        run: uv run --project backend --no-sync python scripts/check_extension.py ../extension
       - name: Build and install the extension wheel
         working-directory: host
         run: |
-          uv build examples/deerflow-extension-report-sections --wheel --out-dir dist
-          uv pip install --python backend/.venv/bin/python dist/deerflow_extension_report_sections-*.whl
-      - name: Smoke test installed wheel through host loader
+          uv build ../extension --wheel --out-dir dist
+          uv pip install --python backend/.venv/bin/python dist/*.whl
+      - name: Smoke test installed report-sections wheel through host loader
+        if: github.repository == 'deer-flow/deerflow-extension-report-sections'
         working-directory: host/backend
         run: |
           uv run --no-sync python - <<'PY'
@@ -63,6 +69,8 @@ jobs:
           assert not diagnostics, diagnostics
           assert [tool.name for tool in build_plugin_tools(loaded)] == [plugin_tool_name('community.report-sections', 'save_section')]
           PY
-      - name: Run host integration tests against extension source
-        working-directory: host
-        run: uv run --project backend --no-sync python -m pytest backend/tests/test_report_sections_extension.py -q
+      - name: Run integration tests from the extension checkout
+        working-directory: extension
+        env:
+          EXTENSION_TEST_PATH: ${{ inputs.test_path }}
+        run: uv run --project ../host/backend --no-sync python -m pytest -q "./$EXTENSION_TEST_PATH"
