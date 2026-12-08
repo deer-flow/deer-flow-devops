@@ -1,10 +1,10 @@
-name: Seed report sections repository
+name: Seed extension repository
 
 on:
   workflow_dispatch:
     inputs:
-      source_ref:
-        description: Reviewed DeerFlow commit SHA to import
+      extension_id:
+        description: Extension manifest ID
         required: true
         type: string
 
@@ -13,16 +13,23 @@ permissions:
 
 jobs:
   seed:
-    runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
     environment: provisioning
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Resolve extension manifest
+        id: manifest
+        env:
+          EXTENSION_ID: ${{ inputs.extension_id }}
+        run: python3 scripts/resolve_extension.py "$EXTENSION_ID" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v6
         with:
-          repository: bytedance/deer-flow
-          ref: ${{ inputs.source_ref }}
-          path: host
+          repository: ${{ steps.manifest.outputs.source_repository }}
+          ref: ${{ steps.manifest.outputs.source_ref }}
+          path: source
           persist-credentials: false
       - name: Check provisioning configuration
         env:
@@ -39,8 +46,13 @@ jobs:
           app-id: ${{ vars.PROVISIONING_APP_ID }}
           private-key: ${{ secrets.PROVISIONING_APP_PRIVATE_KEY }}
           owner: deer-flow
-          repositories: deerflow-extension-report-sections
+          repositories: ${{ steps.manifest.outputs.repository }}
       - name: Open import pull request
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: bash scripts/seed_report_sections.sh "$GITHUB_WORKSPACE/host"
+          REPOSITORY: ${{ steps.manifest.outputs.repository }}
+          SOURCE_PATH: ${{ steps.manifest.outputs.source_path }}
+          HOST_REF: ${{ steps.manifest.outputs.host_ref }}
+          LEGACY_TEST_PATH: ${{ steps.manifest.outputs.legacy_test_path }}
+          LEGACY_TEST_SOURCE: ${{ steps.manifest.outputs.legacy_test_source }}
+        run: bash scripts/seed_extension.sh "$GITHUB_WORKSPACE/source"
