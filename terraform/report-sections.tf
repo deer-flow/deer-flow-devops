@@ -17,7 +17,7 @@ resource "github_team" "report_sections" {
 }
 
 resource "github_team_membership" "report_sections" {
-  for_each = toset(["zhfeng"])
+  for_each = toset(["zhfeng", "hata33"])
   team_id  = github_team.report_sections.id
   username = each.key
   role     = "maintainer"
