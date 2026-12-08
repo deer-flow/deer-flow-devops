@@ -1,0 +1,9 @@
+{
+  "repository": "deerflow-extension-skill-evolution",
+  "host_ref": "9ecc73c9926efc44bf28cca2e97f516d151d3014",
+  "source": {
+    "repository": "bytedance/deer-flow",
+    "ref": "9ecc73c9926efc44bf28cca2e97f516d151d3014",
+    "path": "examples/deerflow-extension-skill-evolution"
+  }
+}
