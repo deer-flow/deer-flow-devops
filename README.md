@@ -8,7 +8,8 @@ owns its source and releases. The first managed repository is
 
 1. Configure an organization GitHub App and remote Terraform state in a protected
    environment. Run `terraform -chdir=terraform init` and
-   `terraform -chdir=terraform plan -var='maintainer=GITHUB_LOGIN'` for review.
+   `terraform -chdir=terraform plan` for review. Edit the GitHub logins in
+   `terraform/report-sections.tf` to change the maintainer list.
 2. Apply only after review. Terraform initializes the repository and grants the
    maintainer team access. It does not force-push extension source.
 3. Run the protected `seed-report-sections` workflow with a reviewed DeerFlow
