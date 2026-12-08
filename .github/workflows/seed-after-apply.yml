@@ -54,6 +54,7 @@ jobs:
       matrix:
         extension_id: ${{ fromJSON(needs.wait-for-apply.outputs.extensions) }}
     uses: ./.github/workflows/seed-report-sections.yml
+    secrets: inherit
     with:
       extension_id: ${{ matrix.extension_id }}
       authorize_app: true
