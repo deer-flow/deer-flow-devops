@@ -50,7 +50,34 @@ resource "github_repository_ruleset" "report_sections_main" {
   rules {
     non_fast_forward = true
     pull_request {
-      required_approving_review_count = 0
+      required_approving_review_count = 1
+      dismiss_stale_reviews_on_push   = true
     }
+
+    required_status_checks {
+      required_check {
+        context        = "compatible-release / integration"
+        integration_id = 15368
+      }
+    }
+  }
+}
+
+resource "github_repository_ruleset" "report_sections_release_tags" {
+  name        = "Release tags"
+  repository  = github_repository.report_sections.name
+  target      = "tag"
+  enforcement = "active"
+
+  conditions {
+    ref_name {
+      include = ["refs/tags/v*"]
+      exclude = []
+    }
+  }
+
+  rules {
+    deletion = true
+    update   = true
   }
 }
