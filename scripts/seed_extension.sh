@@ -29,12 +29,19 @@ fi
 git switch -c "$branch"
 git config user.name 'DeerFlow Extension Provisioner'
 git config user.email 'extension-provisioner@users.noreply.github.com'
-if [[ "$SOURCE_PATH" == . ]]; then
+if [[ "${EXTENSION_TEMPLATE:-}" == python ]]; then
+    python3 "$script_dir/render_extension.py" "$script_dir/../extensions/$EXTENSION_ID.json"
+elif [[ "$SOURCE_PATH" == . ]]; then
     git -C "$source_checkout" archive HEAD | tar -x -C .
 else
     git -C "$source_checkout" archive "HEAD:$SOURCE_PATH" | tar -x -C .
 fi
 test -f pyproject.toml
+
+if [[ -z "${EXTENSION_TEMPLATE:-}" && "${EXTENSION_LICENSE:-}" == MIT ]]; then
+    git -C "$source_checkout" show HEAD:LICENSE > "$scratch/upstream-license"
+    python3 "$script_dir/include_mit_license.py" "$scratch/upstream-license"
+fi
 
 if [[ -n "$LEGACY_TEST_PATH" ]]; then
     mkdir -p tests
@@ -65,7 +72,12 @@ for workflow in ci release; do
         "$script_dir/../template/extension-$workflow.yml" > "$destination"
 done
 git add -A
-git commit -m "Import extension source and automation"
+if [[ "${EXTENSION_TEMPLATE:-}" == python ]]; then
+    title="Initialize extension repository"
+else
+    title="Import extension source"
+fi
+git commit -m "$title"
 git push -u origin "$branch"
 gh pr create --draft --repo "$target_repo" --base main --head "$branch" \
-    --title 'Import extension source' --body 'Review the imported source, integration checks and release configuration.'
+    --title "$title" --body 'Review the extension source, integration checks, license and release configuration.'

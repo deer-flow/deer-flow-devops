@@ -36,3 +36,33 @@ a full source commit SHA, the source package directory (`.` for the root), and
 source package. The optional `legacy_host_test` mapping migrates a bundled test
 that still refers to the host's examples directory. Provision the destination
 repository through Terraform and grant the App access before running Seed.
+
+### License for migrated extensions
+
+Set `"license": "MIT"` at the top level of an extension manifest to include the
+upstream DeerFlow MIT notice from the root of the pinned source commit. This option applies to `bytedance/deer-flow` source that already declares
+`license = "MIT"` in `pyproject.toml`. Seed preserves an existing `LICENSE` and
+adds it to an explicit `project.license-files` list while preserving third-party
+notices. Leave the manifest field out to import the license files as supplied
+by the source repository.
+
+### Start a new extension
+
+Add a manifest alongside its Terraform repository declaration. Use either
+`source` to import an existing package or `template` to scaffold a new one.
+
+```json
+{
+  "repository": "deerflow-extension-my-extension",
+  "host_ref": "v2.2.0",
+  "template": "python",
+  "license": "Apache-2.0",
+  "copyright_holder": "Your name or organization",
+  "copyright_year": 2026
+}
+```
+
+The Python starter supports `MIT` and `Apache-2.0`. It generates a package,
+entry point, smoke test, README, LICENSE, and the existing CI/release workflows.
+It leaves feature implementation to the extension author. Review third-party
+notices before adding bundled dependencies.
