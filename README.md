@@ -45,3 +45,24 @@ upstream DeerFlow MIT notice from the root of the pinned source commit. This opt
 adds it to an explicit `project.license-files` list while preserving third-party
 notices. Leave the manifest field out to import the license files as supplied
 by the source repository.
+
+### Start a new extension
+
+Add a manifest alongside its Terraform repository declaration. Use either
+`source` to import an existing package or `template` to scaffold a new one.
+
+```json
+{
+  "repository": "deerflow-extension-my-extension",
+  "host_ref": "v2.2.0",
+  "template": "python",
+  "license": "Apache-2.0",
+  "copyright_holder": "Your name or organization",
+  "copyright_year": 2026
+}
+```
+
+The Python starter supports `MIT` and `Apache-2.0`. It generates a package,
+entry point, smoke test, README, LICENSE, and the existing CI/release workflows.
+It leaves feature implementation to the extension author. Review third-party
+notices before adding bundled dependencies.

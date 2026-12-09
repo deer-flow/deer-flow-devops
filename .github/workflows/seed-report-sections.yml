@@ -42,6 +42,7 @@ jobs:
           EXTENSION_ID: ${{ inputs.extension_id }}
         run: python3 scripts/resolve_extension.py "$EXTENSION_ID" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v6
+        if: steps.manifest.outputs.template == ''
         with:
           repository: ${{ steps.manifest.outputs.source_repository }}
           ref: ${{ steps.manifest.outputs.source_ref }}
@@ -107,6 +108,8 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPOSITORY: ${{ steps.manifest.outputs.repository }}
+          EXTENSION_ID: ${{ inputs.extension_id }}
+          EXTENSION_TEMPLATE: ${{ steps.manifest.outputs.template }}
           EXTENSION_LICENSE: ${{ steps.manifest.outputs.license }}
           SOURCE_PATH: ${{ steps.manifest.outputs.source_path }}
           HOST_REF: ${{ steps.manifest.outputs.host_ref }}
