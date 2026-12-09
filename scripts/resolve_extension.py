@@ -29,9 +29,17 @@ if not re.fullmatch(r"[0-9a-f]{40}", source["ref"]):
 if not re.fullmatch(r"[A-Za-z0-9._/-]+", manifest["host_ref"]):
     raise SystemExit("Invalid DeerFlow host ref")
 
+license_option = manifest.get("license", "")
+if license_option not in ("", "MIT"):
+    raise SystemExit("Unsupported license option; use MIT or omit license")
+
+if license_option == "MIT" and source["repository"] != "bytedance/deer-flow":
+    raise SystemExit("The bundled MIT notice is only for DeerFlow upstream source")
+
 legacy = manifest.get("legacy_host_test")
 outputs = {
     "repository": repository,
+    "license": license_option,
     "source_repository": source["repository"],
     "source_ref": source["ref"],
     "source_path": relative_path(source.get("path", ".")),
