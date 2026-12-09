@@ -49,9 +49,7 @@ resource "github_repository_ruleset" "report_sections_main" {
 
   rules {
     non_fast_forward = true
-    pull_request {
-      required_approving_review_count = 0
-    }
+    pull_request {}
 
     required_status_checks {
       required_check {
