@@ -37,7 +37,8 @@ fi
 test -f pyproject.toml
 
 if [[ "${EXTENSION_LICENSE:-}" == MIT ]]; then
-    python3 "$script_dir/include_mit_license.py" "$script_dir/../template/LICENSE-MIT"
+    git -C "$source_checkout" show HEAD:LICENSE > "$scratch/upstream-license"
+    python3 "$script_dir/include_mit_license.py" "$scratch/upstream-license"
 fi
 
 if [[ -n "$LEGACY_TEST_PATH" ]]; then
