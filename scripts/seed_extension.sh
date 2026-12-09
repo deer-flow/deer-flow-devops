@@ -36,6 +36,10 @@ else
 fi
 test -f pyproject.toml
 
+if [[ "${EXTENSION_LICENSE:-}" == MIT ]]; then
+    python3 "$script_dir/include_mit_license.py" "$script_dir/../template/LICENSE-MIT"
+fi
+
 if [[ -n "$LEGACY_TEST_PATH" ]]; then
     mkdir -p tests
     suite="tests/${LEGACY_TEST_PATH##*/}"
