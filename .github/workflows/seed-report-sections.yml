@@ -107,6 +107,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPOSITORY: ${{ steps.manifest.outputs.repository }}
+          EXTENSION_LICENSE: ${{ steps.manifest.outputs.license }}
           SOURCE_PATH: ${{ steps.manifest.outputs.source_path }}
           HOST_REF: ${{ steps.manifest.outputs.host_ref }}
           LEGACY_TEST_PATH: ${{ steps.manifest.outputs.legacy_test_path }}
