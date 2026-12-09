@@ -40,7 +40,7 @@ repository through Terraform and grant the App access before running Seed.
 ### License for migrated extensions
 
 Set `"license": "MIT"` at the top level of an extension manifest to include the
-upstream DeerFlow MIT notice. This option applies to `bytedance/deer-flow` source that already declares
+upstream DeerFlow MIT notice from the root of the pinned source commit. This option applies to `bytedance/deer-flow` source that already declares
 `license = "MIT"` in `pyproject.toml`. Seed preserves an existing `LICENSE` and
 adds it to an explicit `project.license-files` list while preserving third-party
 notices. Leave the manifest field out to import the license files as supplied
