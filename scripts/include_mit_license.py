@@ -45,6 +45,9 @@ else:
         raise SystemExit("Update project.license-files to include LICENSE before seeding")
 
 if not license_path.exists():
-    license_path.write_bytes(Path(sys.argv[1]).read_bytes())
+    notice = Path(sys.argv[1]).read_bytes()
+    if not notice.startswith(b"MIT License\n"):
+        raise SystemExit("Expected the pinned DeerFlow source to contain its MIT license")
+    license_path.write_bytes(notice)
 if updated != source:
     pyproject.write_text(updated, encoding="utf-8")
