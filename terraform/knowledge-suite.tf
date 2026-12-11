@@ -29,6 +29,12 @@ resource "github_team_repository" "knowledge_suite" {
   permission = "maintain"
 }
 
+resource "github_repository_collaborator" "knowledge_suite_rangeegnar" {
+  repository = github_repository.knowledge_suite.name
+  username   = "rangeegnar"
+  permission = "maintain"
+}
+
 resource "github_repository_ruleset" "knowledge_suite_main" {
   name        = "main"
   repository  = github_repository.knowledge_suite.name
