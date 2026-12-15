@@ -4,6 +4,43 @@
 owns its source and releases. The first managed repository is
 `deerflow-extension-report-sections`.
 
+## Generate an extension PR
+
+After the community agrees on hosting in an upstream Extension Proposal,
+run the generator on a branch in this repository. For an import, set
+`SOURCE_SHA` to the full commit agreed with the author. Choose a DeerFlow
+ref compatible with the extension. For example:
+
+```sh
+python3 scripts/provision_extension.py --issue 9155 \
+  --maintainer zhfeng --collaborator rangeegnar \
+  --source-ref "${SOURCE_SHA:?Set the approved source commit}" \
+  --host-ref v2.2.0 --dry-run
+```
+
+With `--issue`, the GitHub CLI reads the proposal number or URL from
+`bytedance/deer-flow`. Check the inferred package ID, description and source
+repository. Override them with a positional ID, `--description` and
+`--source owner/repo`. Use `--source-path` for a subdirectory (default `.`).
+Third-party imports keep their own license files.
+
+For a new project, provide the details directly or use a proposal with
+`--template python`:
+
+```sh
+python3 scripts/provision_extension.py my-extension \
+  --description "My DeerFlow extension" --maintainer alice \
+  --template python --license Apache-2.0 --copyright-holder "Example Org" \
+  --host-ref v2.2.0 --dry-run
+```
+
+Repeat `--maintainer` for organization team maintainers and `--collaborator`
+for outside collaborators with repository Maintain access. Remove `--dry-run`
+to create `terraform/<id>.tf` and `extensions/<id>.json`. Existing files are
+protected. Review both files and open a PR linking the upstream proposal.
+The generator validates the manifest locally. Verify the source commit and
+host ref before merging.
+
 ## Provision
 
 1. Configure an organization GitHub App and remote Terraform state in a protected
@@ -66,3 +103,25 @@ The Python starter supports `MIT` and `Apache-2.0`. It generates a package,
 entry point, smoke test, README, LICENSE, and the existing CI/release workflows.
 It leaves feature implementation to the extension author. Review third-party
 notices before adding bundled dependencies.
+
+## Check a provisioning PR
+
+The Terraform checks workflow runs on relevant pull requests to main and
+supports manual runs. It checks formatting, initializes providers with the
+backend disabled, validates Terraform and exercises the generator in a
+temporary runner checkout. A separate job runs the Seed resolver on all
+manifests and checks each destination against its matching Terraform file.
+Terraform-only repositories can omit the Seed manifest.
+
+From the repository root, use a Python virtual environment and run:
+
+```sh
+python3 -m pip install python-hcl2==7.3.1
+python3 scripts/check_extensions.py
+terraform -chdir=terraform fmt -check -diff -recursive
+terraform -chdir=terraform init -backend=false -input=false
+terraform -chdir=terraform validate
+```
+
+These checks need access to package and provider downloads. HCP Terraform
+handles the separate plan and apply stages.
