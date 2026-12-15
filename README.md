@@ -103,3 +103,25 @@ The Python starter supports `MIT` and `Apache-2.0`. It generates a package,
 entry point, smoke test, README, LICENSE, and the existing CI/release workflows.
 It leaves feature implementation to the extension author. Review third-party
 notices before adding bundled dependencies.
+
+## Check a provisioning PR
+
+The Terraform checks workflow runs on relevant pull requests to main and
+supports manual runs. It checks formatting, initializes providers with the
+backend disabled, validates Terraform and exercises the generator in a
+temporary runner checkout. A separate job runs the Seed resolver on all
+manifests and checks each destination against its matching Terraform file.
+Terraform-only repositories can omit the Seed manifest.
+
+From the repository root, use a Python virtual environment and run:
+
+```sh
+python3 -m pip install python-hcl2==7.3.1
+python3 scripts/check_extensions.py
+terraform -chdir=terraform fmt -check -diff -recursive
+terraform -chdir=terraform init -backend=false -input=false
+terraform -chdir=terraform validate
+```
+
+These checks need access to package and provider downloads. HCP Terraform
+handles the separate plan and apply stages.
