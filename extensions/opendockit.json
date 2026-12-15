@@ -1,0 +1,8 @@
+{
+  "repository": "deerflow-extension-opendockit",
+  "host_ref": "09a9b755e008a8aa48e34288f722bab75ca89d36",
+  "template": "python",
+  "copyright_holder": "hyeonsang010716",
+  "copyright_year": 2026,
+  "license": "MIT"
+}
