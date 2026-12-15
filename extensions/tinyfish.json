@@ -1,0 +1,8 @@
+{
+  "repository": "deerflow-extension-tinyfish",
+  "host_ref": "14d1fb83fb27d34f9afd253c0b1518f0229fd528",
+  "template": "python",
+  "copyright_holder": "TinyFish",
+  "copyright_year": 2026,
+  "license": "MIT"
+}
