@@ -1,0 +1,9 @@
+{
+  "repository": "deerflow-extension-knowledge-suite",
+  "host_ref": "55576b21875ea9733d9c86b332d6d25b998574b9",
+  "source": {
+    "repository": "rangeegnar/deerflow-extension-knowledge-suite",
+    "ref": "957814fce7e5d658cf3572bd2f07acf6c4317327",
+    "path": "."
+  }
+}
