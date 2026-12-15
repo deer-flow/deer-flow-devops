@@ -4,6 +4,43 @@
 owns its source and releases. The first managed repository is
 `deerflow-extension-report-sections`.
 
+## Generate an extension PR
+
+After the community agrees on hosting in an upstream Extension Proposal,
+run the generator on a branch in this repository. For an import, set
+`SOURCE_SHA` to the full commit agreed with the author. Choose a DeerFlow
+ref compatible with the extension. For example:
+
+```sh
+python3 scripts/provision_extension.py --issue 9155 \
+  --maintainer zhfeng --collaborator rangeegnar \
+  --source-ref "${SOURCE_SHA:?Set the approved source commit}" \
+  --host-ref v2.2.0 --dry-run
+```
+
+With `--issue`, the GitHub CLI reads the proposal number or URL from
+`bytedance/deer-flow`. Check the inferred package ID, description and source
+repository. Override them with a positional ID, `--description` and
+`--source owner/repo`. Use `--source-path` for a subdirectory (default `.`).
+Third-party imports keep their own license files.
+
+For a new project, provide the details directly or use a proposal with
+`--template python`:
+
+```sh
+python3 scripts/provision_extension.py my-extension \
+  --description "My DeerFlow extension" --maintainer alice \
+  --template python --license Apache-2.0 --copyright-holder "Example Org" \
+  --host-ref v2.2.0 --dry-run
+```
+
+Repeat `--maintainer` for organization team maintainers and `--collaborator`
+for outside collaborators with repository Maintain access. Remove `--dry-run`
+to create `terraform/<id>.tf` and `extensions/<id>.json`. Existing files are
+protected. Review both files and open a PR linking the upstream proposal.
+The generator validates the manifest locally. Verify the source commit and
+host ref before merging.
+
 ## Provision
 
 1. Configure an organization GitHub App and remote Terraform state in a protected
