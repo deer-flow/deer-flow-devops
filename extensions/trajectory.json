@@ -1,0 +1,9 @@
+{
+  "repository": "deerflow-extension-trajectory",
+  "host_ref": "3e6ccdc5621552797dd2db3b1bda0cf1a6269396",
+  "source": {
+    "repository": "bytedance/deer-flow",
+    "ref": "f7163d6a406936c77fbba6ad73c13e39525bd8ae",
+    "path": "examples/deerflow-extension-trajectory"
+  }
+}
