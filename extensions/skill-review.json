@@ -1,6 +1,7 @@
 {
   "repository": "deerflow-extension-skill-review",
   "host_ref": "830027f1d03d0bd3c107395f21b0f25a3a7253ed",
+  "license": "MIT",
   "source": {
     "repository": "shaojunying/deer-flow",
     "ref": "0ef9710af498a2be6c2a87f79288ea8d3fec4364",
