@@ -1,0 +1,46 @@
+name: Track upstream extension proposals
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Upstream bytedance/deer-flow proposal issue number
+        required: true
+        type: string
+      maintainer:
+        description: Team maintainer login for the generated declaration
+        required: true
+        default: zhfeng
+        type: string
+      host_ref:
+        description: DeerFlow ref for the compatibility check (default latest release)
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: track-upstream-proposals-${{ inputs.issue }}
+  cancel-in-progress: false
+
+jobs:
+  provision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: true
+          token: ${{ github.token }}
+      - name: Open a draft provisioning pull request
+        run: |
+          python3 scripts/draft_extension_pr.py \
+            --issue "$PROPOSAL" --maintainer "$MAINTAINER" \
+            ${HOST_REF:+--host-ref "$HOST_REF"}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROPOSAL: ${{ inputs.issue }}
+          MAINTAINER: ${{ inputs.maintainer }}
+          HOST_REF: ${{ inputs.host_ref }}

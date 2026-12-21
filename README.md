@@ -41,6 +41,29 @@ protected. Review both files and open a PR linking the upstream proposal.
 The generator validates the manifest locally. Verify the source commit and
 host ref before merging.
 
+## Track upstream extension proposals
+
+The `Track upstream extension proposals` workflow opens one draft
+provisioning pull request per proposal. `scripts/draft_extension_pr.py`
+takes an upstream `bytedance/deer-flow` issue number, keeps only proposals
+whose Repository hosting answer names the deer-flow organization, skips
+proposals that any terraform declaration, issue or pull request here
+already references, and otherwise runs `provision_extension.py` with
+provisional defaults — the proposal author as outside collaborator, the
+latest DeerFlow release as host ref, the source default branch head as an
+unapproved source commit — and opens a draft pull request whose checklist
+states every default for reviewer correction.
+
+An upstream relay workflow dispatches this workflow with the proposal
+number whenever a new issue there carries the `extension` label or an
+`[extension]` title. Dispatch it manually with an issue number, or
+preview locally:
+
+```sh
+python3 scripts/draft_extension_pr.py --issue 9210 \
+  --maintainer zhfeng --dry-run
+```
+
 ## Provision
 
 1. Configure an organization GitHub App and remote Terraform state in a protected
