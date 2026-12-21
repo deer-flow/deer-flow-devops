@@ -44,13 +44,15 @@ host ref before merging.
 ## Track upstream extension proposals
 
 `Poll upstream extension proposals` runs at minute 17 of each hour.
+To run the same poll immediately, select **Run workflow** on `main` in
+GitHub Actions. No inputs are required. This can create draft PRs.
 After reviewing a proposal, maintainers add the `extension` label upstream.
 Every poll checks all open issues with that label, regardless of age or
 title. The Repository hosting answer must be exactly “Yes, I would like a
 repository under deer-flow”. No upstream workflow or secret is required.
 
 Each matching proposal without a Terraform declaration runs in a separate
-checkout. Scheduled jobs recheck the label and open state before generation.
+checkout. Both scheduled and manual polls recheck the label and open state before generation.
 Maintainers can still dispatch `Track upstream extension proposals` on
 `main` with an `issue` number manually, bypassing the label and state checks.
 Existing Terraform declarations and downstream issues or PRs referencing
