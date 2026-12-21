@@ -6,6 +6,9 @@ on:
       issue:
         required: true
         type: string
+      require_review:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       issue:
@@ -53,7 +56,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           review=()
-          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+          if [[ "$REQUIRE_REVIEW" == true ]]; then
             review+=(--require-review)
           fi
           python3 scripts/provision_extension.py --draft "${review[@]}" \
@@ -61,6 +64,7 @@ jobs:
             ${HOST_REF:+--host-ref "$HOST_REF"}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REQUIRE_REVIEW: ${{ inputs.require_review || false }}
           PROPOSAL: ${{ inputs.issue }}
           MAINTAINER: ${{ inputs.maintainer || 'zhfeng' }}
           HOST_REF: ${{ inputs.host_ref }}

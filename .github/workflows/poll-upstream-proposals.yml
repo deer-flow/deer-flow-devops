@@ -1,6 +1,7 @@
 name: Poll upstream extension proposals
 
 on:
+  workflow_dispatch:
   schedule:
     - cron: '17 * * * *'
 
@@ -39,3 +40,4 @@ jobs:
     uses: ./.github/workflows/track-upstream-proposals.yml
     with:
       issue: ${{ matrix.issue }}
+      require_review: true
