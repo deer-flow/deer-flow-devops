@@ -41,6 +41,11 @@ jobs:
         env:
           EXTENSION_ID: ${{ inputs.extension_id }}
         run: python3 scripts/resolve_extension.py "$EXTENSION_ID" >> "$GITHUB_OUTPUT"
+      - name: Resolve code owners
+        id: codeowners
+        env:
+          EXTENSION_ID: ${{ inputs.extension_id }}
+        run: python3 scripts/codeowners.py "$EXTENSION_ID" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v6
         if: steps.manifest.outputs.template == ''
         with:
@@ -108,6 +113,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPOSITORY: ${{ steps.manifest.outputs.repository }}
+          CODEOWNERS: ${{ steps.codeowners.outputs.codeowners }}
           EXTENSION_ID: ${{ inputs.extension_id }}
           EXTENSION_TEMPLATE: ${{ steps.manifest.outputs.template }}
           EXTENSION_LICENSE: ${{ steps.manifest.outputs.license }}

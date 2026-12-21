@@ -50,8 +50,10 @@ host ref before merging.
 2. Apply only after review. Terraform initializes the repository and grants the
    maintainer team access. It does not force-push extension source.
 3. Run the protected `Seed extension repository` workflow with an extension ID.
-   The workflow reads a reviewed declaration from `extensions/<id>.json`. It opens an import PR containing the extension and both caller
-   workflows. The source checkout remains the historical record of commits.
+   The workflow reads a reviewed declaration from `extensions/<id>.json`. It opens an import PR containing the extension, both caller
+   workflows and a `.github/CODEOWNERS` file. The CODEOWNERS entries come from
+   `terraform/<id>.tf`: the maintainer team, its maintainers and any outside
+   collaborators. The source checkout remains the historical record of commits.
 4. Configure a PyPI Trusted Publisher for the repository and its `release`
    environment before pushing a release tag. Preserve the distribution name
    `deerflow-extension-report-sections`.
@@ -110,7 +112,8 @@ The Terraform checks workflow runs on relevant pull requests to main and
 supports manual runs. It checks formatting, initializes providers with the
 backend disabled, validates Terraform and exercises the generator in a
 temporary runner checkout. A separate job runs the Seed resolver on all
-manifests and checks each destination against its matching Terraform file.
+manifests and checks each destination against its matching Terraform file, including
+its code owner entries.
 Terraform-only repositories can omit the Seed manifest.
 
 From the repository root, use a Python virtual environment and run:
