@@ -12,6 +12,13 @@ from string import Template
 
 ROOT = Path(__file__).resolve().parents[1]
 SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+HOSTING_REQUEST = "Yes, I would like a repository under deer-flow"
+
+
+def proposal_fields(issue):
+    body = (issue.get("body") or "").replace("\r\n", "\n")
+    parts = re.split(r"^### (.+)$", body, flags=re.MULTILINE)
+    return dict(zip(parts[1::2], parts[2::2]))
 
 
 def proposal(value):
@@ -24,9 +31,7 @@ def proposal(value):
     issue = json.loads(api(f"repos/{UPSTREAM}/issues/{number}"))
     if "pull_request" in issue:
         raise ValueError("Expected a proposal issue")
-    body = (issue.get("body") or "").replace("\r\n", "\n")
-    parts = re.split(r"^### (.+)$", body, flags=re.MULTILINE)
-    fields = dict(zip(parts[1::2], parts[2::2]))
+    fields = proposal_fields(issue)
     name = fields.get("Extension name", "").strip()
     package = re.search(rf"\bdeerflow-extension-({SLUG})\b", name)
     slug = package.group(1) if package else name
@@ -219,7 +224,7 @@ def run(args):
         generate(args, name, summary, source, number)
         return
 
-    if hosting != "Yes, I would like a repository under deer-flow":
+    if hosting != HOSTING_REQUEST:
         print(f"Proposal #{number} did not select deer-flow hosting. Skipping.")
         return
     url = f"https://github.com/{UPSTREAM}/issues/{number}"

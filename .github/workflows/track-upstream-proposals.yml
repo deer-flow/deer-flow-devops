@@ -1,6 +1,11 @@
 name: Track upstream extension proposals
 
 on:
+  workflow_call:
+    inputs:
+      issue:
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       issue:

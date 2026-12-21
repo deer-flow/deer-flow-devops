@@ -43,10 +43,18 @@ host ref before merging.
 
 ## Track upstream extension proposals
 
-Dispatch `Track upstream extension proposals` on `main` with the upstream
-`bytedance/deer-flow` issue number as `issue`. The relay can also dispatch
-it when a proposal is opened, labeled or edited. Only the exact Repository
-hosting answer “Yes, I would like a repository under deer-flow” qualifies.
+`Poll upstream extension proposals` runs at minute 17 of each hour.
+It checks open issues updated since five minutes before the last successful
+scheduled run started, or the last two hours when no successful run is
+available. Delayed or failed runs are covered by the next successful poll
+once a baseline exists. No upstream workflow or secret is required.
+
+Issues qualify with an `[extension]` title prefix or the `extension` label
+and the exact Repository hosting answer “Yes, I would like a repository
+under deer-flow”. Each match runs `Track upstream extension proposals`
+in a separate checkout. To process an older proposal manually, dispatch
+that workflow on `main` with the `bytedance/deer-flow` issue number as
+`issue`. Manual runs do not move the polling window.
 Existing Terraform declarations and downstream issues or PRs referencing
 the proposal URL prevent duplicate drafts.
 
