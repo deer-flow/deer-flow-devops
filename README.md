@@ -43,26 +43,33 @@ host ref before merging.
 
 ## Track upstream extension proposals
 
-The `Track upstream extension proposals` workflow opens one draft
-provisioning pull request per proposal. `scripts/draft_extension_pr.py`
-takes an upstream `bytedance/deer-flow` issue number, keeps only proposals
-whose Repository hosting answer names the deer-flow organization, skips
-proposals that any terraform declaration, issue or pull request here
-already references, and otherwise runs `provision_extension.py` with
-provisional defaults — the proposal author as outside collaborator, the
-latest DeerFlow release as host ref, the source default branch head as an
-unapproved source commit — and opens a draft pull request whose checklist
-states every default for reviewer correction.
+Dispatch `Track upstream extension proposals` on `main` with the upstream
+`bytedance/deer-flow` issue number as `issue`. The relay can also dispatch
+it when a proposal is opened, labeled or edited. Only the exact Repository
+hosting answer “Yes, I would like a repository under deer-flow” qualifies.
+Existing Terraform declarations and downstream issues or PRs referencing
+the proposal URL prevent duplicate drafts.
 
-An upstream relay workflow dispatches this workflow with the proposal
-number whenever a new issue there carries the `extension` label or an
-`[extension]` title. Dispatch it manually with an issue number, or
-preview locally:
+Before enabling the relay, set the Actions secret `EXTENSION_PR_TOKEN`
+to a fine-grained token restricted to this repository with Contents and
+Pull requests read/write and Issues read. The workflow uses it for checkout,
+push and PR creation. The repository disables PR creation by GITHUB_TOKEN.
+
+Review the proposed access for the author, the latest host release and the
+source repository's default branch commit before merging. Without a matching
+repository URL the draft uses the Python starter with MIT licensing. Long
+descriptions are shortened to 350 characters. Preview an existing proposal:
 
 ```sh
-python3 scripts/draft_extension_pr.py --issue 9210 \
-  --maintainer zhfeng --dry-run
+python3 scripts/provision_extension.py --issue 9210 \
+  --dry-run --force
 ```
+
+Run `python3 scripts/provision_extension.py --issue NUMBER` from a clean
+main checkout to push a branch to origin and open a draft PR. The default
+maintainer is `zhfeng`. Include `--draft` when overriding `--maintainer`
+or `--host-ref`. Without it, supplying those options retains manual file
+generation. Only previews accept `--force` to bypass duplicate checks.
 
 ## Provision
 
