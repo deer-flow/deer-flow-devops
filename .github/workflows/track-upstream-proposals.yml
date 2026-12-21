@@ -1,6 +1,11 @@
 name: Track upstream extension proposals
 
 on:
+  workflow_call:
+    inputs:
+      issue:
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       issue:
@@ -47,7 +52,11 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          python3 scripts/provision_extension.py --draft \
+          review=()
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            review+=(--require-review)
+          fi
+          python3 scripts/provision_extension.py --draft "${review[@]}" \
             --issue "$PROPOSAL" --maintainer "$MAINTAINER" \
             ${HOST_REF:+--host-ref "$HOST_REF"}
         env:

@@ -12,9 +12,22 @@ from string import Template
 
 ROOT = Path(__file__).resolve().parents[1]
 SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+HOSTING_REQUEST = "Yes, I would like a repository under deer-flow"
 
 
-def proposal(value):
+def proposal_fields(issue):
+    body = (issue.get("body") or "").replace("\r\n", "\n")
+    parts = re.split(r"^### (.+)$", body, flags=re.MULTILINE)
+    return dict(zip(parts[1::2], parts[2::2]))
+
+
+def reviewed(issue):
+    return issue.get("state") == "open" and "pull_request" not in issue and any(
+        label["name"].lower() == "extension" for label in issue.get("labels", [])
+    )
+
+
+def proposal(value, require_review=False):
     match = re.fullmatch(
         r"(?:https://github.com/bytedance/deer-flow/issues/)?([1-9][0-9]*)/?", value
     )
@@ -24,9 +37,9 @@ def proposal(value):
     issue = json.loads(api(f"repos/{UPSTREAM}/issues/{number}"))
     if "pull_request" in issue:
         raise ValueError("Expected a proposal issue")
-    body = (issue.get("body") or "").replace("\r\n", "\n")
-    parts = re.split(r"^### (.+)$", body, flags=re.MULTILINE)
-    fields = dict(zip(parts[1::2], parts[2::2]))
+    if require_review and not reviewed(issue):
+        return None
+    fields = proposal_fields(issue)
     name = fields.get("Extension name", "").strip()
     package = re.search(rf"\bdeerflow-extension-({SLUG})\b", name)
     slug = package.group(1) if package else name
@@ -208,7 +221,11 @@ def pr_body(number, url, author, maintainers, host_ref, seed, check):
 
 def run(args):
     if args.issue:
-        name, summary, links, number, hosting, author = proposal(args.issue)
+        data = proposal(args.issue, args.require_review)
+        if data is None:
+            print("Skipping proposal without an open issue and extension label.")
+            return
+        name, summary, links, number, hosting, author = data
     else:
         name = summary = number = None
         links = set()
@@ -219,7 +236,7 @@ def run(args):
         generate(args, name, summary, source, number)
         return
 
-    if hosting != "Yes, I would like a repository under deer-flow":
+    if hosting != HOSTING_REQUEST:
         print(f"Proposal #{number} did not select deer-flow hosting. Skipping.")
         return
     url = f"https://github.com/{UPSTREAM}/issues/{number}"
@@ -338,7 +355,11 @@ if __name__ == "__main__":
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--draft", action="store_true", help="Open a draft PR")
     parser.add_argument("--force", action="store_true", help="Preview duplicates")
+    parser.add_argument("--require-review", action="store_true",
+                        help="Require an open issue with the extension label")
     args = parser.parse_args()
+    if args.require_review and not args.issue:
+        parser.error("--require-review requires --issue")
     manual = any(value is not None for value in (
         args.id, args.description, args.source, args.source_ref, args.source_path,
         args.template, args.license, args.copyright_holder, args.copyright_year,
