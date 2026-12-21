@@ -9,6 +9,7 @@ on:
       - 'scripts/check_extensions.py'
       - 'scripts/resolve_extension.py'
       - 'scripts/provision_extension.py'
+      - 'scripts/codeowners.py'
       - 'template/extension.tf.tmpl'
       - '.github/workflows/terraform-check.yml'
   workflow_dispatch:
@@ -54,5 +55,6 @@ jobs:
           python3 scripts/provision_extension.py "ci-fixture-$GITHUB_RUN_ID" \
             --description "Temporary CI example" --maintainer alice --collaborator bob \
             --host-ref main --template python --license MIT --copyright-holder Example
+          python3 scripts/codeowners.py "ci-fixture-$GITHUB_RUN_ID" >/dev/null
           terraform -chdir=terraform fmt -check -diff -recursive
           terraform -chdir=terraform validate -no-color

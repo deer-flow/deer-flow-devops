@@ -7,6 +7,10 @@ from pathlib import Path
 
 import hcl2
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from codeowners import owners
+
 
 def check_manifest(path):
     subprocess.run(
@@ -16,8 +20,8 @@ def check_manifest(path):
     )
     expected = json.loads(path.read_text(encoding="utf-8"))["repository"]
     declaration = Path("terraform") / f"{path.stem}.tf"
-    with declaration.open(encoding="utf-8") as stream:
-        resources = hcl2.load(stream).get("resource", [])
+    text = declaration.read_text(encoding="utf-8")
+    resources = hcl2.loads(text).get("resource", [])
     names = [
         settings.get("name")
         for resource in resources
@@ -25,6 +29,7 @@ def check_manifest(path):
     ]
     if names != [expected]:
         raise ValueError(f"{declaration}: expected one github_repository named {expected!r}, found {names}")
+    owners(path.stem, text)
 
 
 def main():
