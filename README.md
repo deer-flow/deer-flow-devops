@@ -50,10 +50,10 @@ hosting answer “Yes, I would like a repository under deer-flow” qualifies.
 Existing Terraform declarations and downstream issues or PRs referencing
 the proposal URL prevent duplicate drafts.
 
-Before enabling the relay, set the Actions secret `EXTENSION_PR_TOKEN`
-to a fine-grained token restricted to this repository with Contents and
-Pull requests read/write and Issues read. The workflow uses it for checkout,
-push and PR creation. The repository disables PR creation by GITHUB_TOKEN.
+Grant the provisioning GitHub App access to `deer-flow-devops`. The job
+uses `PROVISIONING_APP_ID` and `PROVISIONING_APP_PRIVATE_KEY` from the
+`provisioning` environment to issue a temporary token scoped to this
+repository with Contents and Pull requests write access.
 
 Review the proposed access for the author, the latest host release and the
 source repository's default branch commit before merging. Without a matching

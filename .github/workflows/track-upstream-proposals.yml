@@ -17,8 +17,7 @@ on:
         required: false
         type: string
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: track-upstream-proposals-${{ inputs.issue }}
@@ -27,21 +26,23 @@ concurrency:
 jobs:
   provision:
     if: github.ref == 'refs/heads/main'
+    environment: provisioning
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Check draft PR credentials
-        env:
-          HAS_TOKEN: ${{ secrets.EXTENSION_PR_TOKEN != '' }}
-        run: |
-          if [[ "$HAS_TOKEN" != true ]]; then
-            echo "::error::Configure EXTENSION_PR_TOKEN before dispatching proposals"
-            exit 1
-          fi
+      - uses: actions/create-github-app-token@v2
+        id: app-token
+        with:
+          app-id: ${{ vars.PROVISIONING_APP_ID }}
+          private-key: ${{ secrets.PROVISIONING_APP_PRIVATE_KEY }}
+          owner: deer-flow
+          repositories: deer-flow-devops
+          permission-contents: write
+          permission-pull-requests: write
       - uses: actions/checkout@v6
         with:
           persist-credentials: true
-          token: ${{ secrets.EXTENSION_PR_TOKEN }}
+          token: ${{ steps.app-token.outputs.token }}
       - name: Open a draft provisioning pull request
         run: |
           git config user.name "github-actions[bot]"
@@ -50,7 +51,7 @@ jobs:
             --issue "$PROPOSAL" --maintainer "$MAINTAINER" \
             ${HOST_REF:+--host-ref "$HOST_REF"}
         env:
-          GH_TOKEN: ${{ secrets.EXTENSION_PR_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PROPOSAL: ${{ inputs.issue }}
           MAINTAINER: ${{ inputs.maintainer || 'zhfeng' }}
           HOST_REF: ${{ inputs.host_ref }}
