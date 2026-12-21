@@ -41,6 +41,36 @@ protected. Review both files and open a PR linking the upstream proposal.
 The generator validates the manifest locally. Verify the source commit and
 host ref before merging.
 
+## Track upstream extension proposals
+
+Dispatch `Track upstream extension proposals` on `main` with the upstream
+`bytedance/deer-flow` issue number as `issue`. The relay can also dispatch
+it when a proposal is opened, labeled or edited. Only the exact Repository
+hosting answer “Yes, I would like a repository under deer-flow” qualifies.
+Existing Terraform declarations and downstream issues or PRs referencing
+the proposal URL prevent duplicate drafts.
+
+Grant the provisioning GitHub App access to `deer-flow-devops`. The job
+uses `PROVISIONING_APP_ID` and `PROVISIONING_APP_PRIVATE_KEY` from the
+`provisioning` environment to issue a temporary token scoped to this
+repository with Contents and Pull requests write access.
+
+Review the proposed access for the author, the latest host release and the
+source repository's default branch commit before merging. Without a matching
+repository URL the draft uses the Python starter with MIT licensing. Long
+descriptions are shortened to 350 characters. Preview an existing proposal:
+
+```sh
+python3 scripts/provision_extension.py --issue 9210 \
+  --dry-run --force
+```
+
+Run `python3 scripts/provision_extension.py --issue NUMBER` from a clean
+main checkout to push a branch to origin and open a draft PR. The default
+maintainer is `zhfeng`. Include `--draft` when overriding `--maintainer`
+or `--host-ref`. Without it, supplying those options retains manual file
+generation. Only previews accept `--force` to bypass duplicate checks.
+
 ## Provision
 
 1. Configure an organization GitHub App and remote Terraform state in a protected
