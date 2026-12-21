@@ -22,7 +22,7 @@ class DraftTests(unittest.TestCase):
         }
         responses = [issue, records or [], {"tag_name": "v2.2.0"}, {"sha": "a" * 40}]
         args = SimpleNamespace(
-            issue="123456789", draft=True, dry_run=True, force=False,
+            issue="123456789", require_review=False, draft=True, dry_run=True, force=False,
             maintainer=None, collaborator=[], host_ref=None, id=None,
             description=None, source_ref=None, source_path=None, template=None,
             copyright_holder=None, copyright_year=None, license=None,

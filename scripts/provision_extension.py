@@ -21,7 +21,13 @@ def proposal_fields(issue):
     return dict(zip(parts[1::2], parts[2::2]))
 
 
-def proposal(value):
+def reviewed(issue):
+    return issue.get("state") == "open" and "pull_request" not in issue and any(
+        label["name"].lower() == "extension" for label in issue.get("labels", [])
+    )
+
+
+def proposal(value, require_review=False):
     match = re.fullmatch(
         r"(?:https://github.com/bytedance/deer-flow/issues/)?([1-9][0-9]*)/?", value
     )
@@ -31,6 +37,8 @@ def proposal(value):
     issue = json.loads(api(f"repos/{UPSTREAM}/issues/{number}"))
     if "pull_request" in issue:
         raise ValueError("Expected a proposal issue")
+    if require_review and not reviewed(issue):
+        return None
     fields = proposal_fields(issue)
     name = fields.get("Extension name", "").strip()
     package = re.search(rf"\bdeerflow-extension-({SLUG})\b", name)
@@ -213,7 +221,11 @@ def pr_body(number, url, author, maintainers, host_ref, seed, check):
 
 def run(args):
     if args.issue:
-        name, summary, links, number, hosting, author = proposal(args.issue)
+        data = proposal(args.issue, args.require_review)
+        if data is None:
+            print("Skipping proposal without an open issue and extension label.")
+            return
+        name, summary, links, number, hosting, author = data
     else:
         name = summary = number = None
         links = set()
@@ -343,7 +355,11 @@ if __name__ == "__main__":
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--draft", action="store_true", help="Open a draft PR")
     parser.add_argument("--force", action="store_true", help="Preview duplicates")
+    parser.add_argument("--require-review", action="store_true",
+                        help="Require an open issue with the extension label")
     args = parser.parse_args()
+    if args.require_review and not args.issue:
+        parser.error("--require-review requires --issue")
     manual = any(value is not None for value in (
         args.id, args.description, args.source, args.source_ref, args.source_path,
         args.template, args.license, args.copyright_holder, args.copyright_year,

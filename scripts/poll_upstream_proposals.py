@@ -1,54 +1,34 @@
-"""Emit a workflow matrix of recently updated hosted extension requests."""
+"""List open, reviewed proposals that explicitly request organization hosting."""
 
 import json
-from datetime import datetime, timedelta, timezone
-from urllib.parse import urlencode
 
 from scripts.provision_extension import (
-    DOWNSTREAM,
     HOSTING_REQUEST,
     UPSTREAM,
+    already_declared,
     api,
     proposal_fields,
+    reviewed,
 )
 
 
-def window_start(now):
-    runs = json.loads(api(
-        f"repos/{DOWNSTREAM}/actions/workflows/poll-upstream-proposals.yml/runs"
-        "?event=schedule&status=success&branch=main&per_page=1"
-    ))["workflow_runs"]
-    if not runs:
-        return now - timedelta(hours=2)
-    # Use creation time so updates during the previous run are included.
-    created = datetime.fromisoformat(runs[0]["created_at"].replace("Z", "+00:00"))
-    return created - timedelta(minutes=5)
-
-
-def candidates(since):
+def candidates():
     numbers = set()
     page = 1
     while True:
-        query = urlencode({
-            "state": "open", "since": since.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "sort": "updated", "direction": "asc", "per_page": 100, "page": page,
-        })
-        issues = json.loads(api(f"repos/{UPSTREAM}/issues?{query}"))
+        issues = json.loads(api(
+            f"repos/{UPSTREAM}/issues?state=open&labels=extension&per_page=100&page={page}"
+        ))
         for issue in issues:
-            if "pull_request" in issue:
-                continue
-            if not issue["title"].lower().startswith("[extension]") and not any(
-                label["name"].lower() == "extension" for label in issue["labels"]
-            ):
+            if not reviewed(issue):
                 continue
             hosting = proposal_fields(issue).get("Repository hosting", "").strip()
             if hosting == HOSTING_REQUEST:
                 numbers.add(issue["number"])
         if len(issues) < 100:
-            return [str(number) for number in sorted(numbers)]
+            return [str(n) for n in sorted(numbers) if not already_declared(str(n))]
         page += 1
 
 
 if __name__ == "__main__":
-    since = window_start(datetime.now(timezone.utc))
-    print("issues=" + json.dumps(candidates(since)))
+    print("issues=" + json.dumps(candidates()))
