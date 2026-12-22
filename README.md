@@ -65,8 +65,14 @@ repository with Contents and Pull requests write access.
 
 Review the proposed access for the author, the latest host release and the
 source repository's default branch commit before merging. Without a matching
-repository URL the draft uses the Python starter with MIT licensing. Long
-descriptions are shortened to 350 characters. Preview an existing proposal:
+repository URL the draft uses the Python starter with MIT licensing. The
+`Repository description` proposal field is used verbatim (after trimming
+surrounding whitespace) and must be 1–350 printable characters on a single
+line. If explicitly provided but invalid, generation fails instead of silently
+truncating it. Older proposals without the field still use the
+`Description and use case` text, with the existing 350-character truncation
+for automatic drafts. Manual generation can still override it with
+`--description`. Preview an existing proposal:
 
 ```sh
 python3 scripts/provision_extension.py --issue 9210 \

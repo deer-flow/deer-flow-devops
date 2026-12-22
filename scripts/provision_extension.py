@@ -52,7 +52,27 @@ def proposal(value, require_review=False):
         )
     )
     hosting = fields.get("Repository hosting", "").strip()
-    return slug, description, links, number, hosting, issue["user"]["login"]
+    return (
+        slug, description, links, number, hosting, issue["user"]["login"],
+        fields.get("Repository description"),
+    )
+
+
+def select_description(summary, repository_description, *, truncate_legacy=False):
+    if repository_description is not None:
+        description = repository_description.strip()
+        if (
+            not description or description == "_No response_"
+            or len(description) > 350 or not description.isprintable()
+        ):
+            raise ValueError(
+                "Repository description must contain 1–350 printable characters "
+                "on a single line"
+            )
+        return description
+    if truncate_legacy and len(summary) > 350:
+        return summary[:349].rstrip() + "…"
+    return summary
 
 
 def accounts(logins):
@@ -225,14 +245,16 @@ def run(args):
         if data is None:
             print("Skipping proposal without an open issue and extension label.")
             return
-        name, summary, links, number, hosting, author = data
+        name, summary, links, number, hosting, author, repository_description = data
     else:
-        name = summary = number = None
+        name = summary = number = repository_description = None
         links = set()
     source = next(iter(links)) if len(links) == 1 else None
     if not args.draft:
         if not args.maintainer or not args.host_ref:
             raise ValueError("Manual generation requires --maintainer and --host-ref")
+        if not args.description:
+            summary = select_description(summary, repository_description)
         generate(args, name, summary, source, number)
         return
 
@@ -262,6 +284,7 @@ def run(args):
                 + "; nothing to do."
             )
             return
+    summary = select_description(summary, repository_description, truncate_legacy=True)
     args.maintainer = args.maintainer or ["zhfeng"]
     if author.lower() not in accounts(args.maintainer):
         args.collaborator.append(author)
@@ -293,8 +316,6 @@ def run(args):
             f"Proposal #{number} links multiple source repositories "
             f"({', '.join(links)}); open the provisioning pull request manually."
         )
-    if len(summary) > 350:
-        summary = summary[:349].rstrip() + "…"
     if not args.dry_run:
         status = subprocess.check_output(
             ["git", "status", "--porcelain"], cwd=ROOT, text=True
