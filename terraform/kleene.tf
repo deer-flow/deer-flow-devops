@@ -1,7 +1,7 @@
 # Proposal: https://github.com/bytedance/deer-flow/issues/9623
 resource "github_repository" "kleene" {
   name                   = "deerflow-extension-kleene"
-  description            = "Agent runtimes rewrite, truncate, externalize, repair, and retry tool calls across multiple middleware layers between tool execution and the final physical model request. Subtle misbindings—such as cross-turn `tool_call_id` reuse pairing the wrong result (similar to issues recently fixed in #9261, #9546, and #9569), swapped tool arguments, silent…"
+  description            = "Read-only tool-call and context consistency verifier for DeerFlow (Kleene)"
   visibility             = "public"
   auto_init              = true
   has_issues             = true
