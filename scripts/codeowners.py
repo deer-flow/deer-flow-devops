@@ -57,7 +57,9 @@ def owners(extension_id, declaration):
         collaborators += block_logins(body, "github_repository_collaborator")
     if set(maintainers).intersection(collaborators):
         raise ValueError("A login is both maintainer and collaborator")
-    return [f"@deer-flow/extension-{extension_id}"] + maintainers + collaborators
+    return [f"@deer-flow/extension-{extension_id}"] + [
+        f"@{login}" for login in maintainers + collaborators
+    ]
 
 
 if __name__ == "__main__":
