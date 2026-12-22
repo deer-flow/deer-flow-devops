@@ -41,3 +41,5 @@ jobs:
     with:
       issue: ${{ matrix.issue }}
       require_review: true
+    secrets:
+      PROVISIONING_APP_PRIVATE_KEY: ${{ secrets.PROVISIONING_APP_PRIVATE_KEY }}
