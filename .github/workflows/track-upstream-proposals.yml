@@ -9,6 +9,9 @@ on:
       require_review:
         type: boolean
         default: false
+    secrets:
+      PROVISIONING_APP_PRIVATE_KEY:
+        required: true
   workflow_dispatch:
     inputs:
       issue:
