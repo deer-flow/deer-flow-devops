@@ -10,22 +10,28 @@ from scripts import provision_extension as provision
 
 class DraftTests(unittest.TestCase):
     def preview(self, hosting="Yes, I would like a repository under deer-flow",
-                prototype="", records=None):
+                prototype="", records=None, description=None,
+                draft=True, override=None):
         issue = {
             "user": {"login": "alice"},
             "body": (
                 "### Extension name\r\ndeerflow-extension-demo\r\n"
                 f"### Repository hosting\r\n{hosting}\r\n"
+                + (f"### Repository description\r\n{description}\r\n"
+                   if description is not None else "") +
                 "### Description and use case\r\n" + "x" * 400 +
                 f"\r\n### Existing repository or prototype\r\n{prototype}"
             ),
         }
         responses = [issue, records or [], {"tag_name": "v2.2.0"}, {"sha": "a" * 40}]
         args = SimpleNamespace(
-            issue="123456789", require_review=False, draft=True, dry_run=True, force=False,
-            maintainer=None, collaborator=[], host_ref=None, id=None,
-            description=None, source_ref=None, source_path=None, template=None,
-            copyright_holder=None, copyright_year=None, license=None,
+            issue="123456789", require_review=False, draft=draft, dry_run=True, force=False,
+            maintainer=None if draft else ["alice"], collaborator=[],
+            host_ref=None if draft else "v2.2.0", id=None,
+            description=override, source_ref=None, source_path=None,
+            template=None if draft else "python",
+            copyright_holder=None if draft else "alice",
+            copyright_year=None, license=None if draft else "MIT",
         )
         output = io.StringIO()
         with patch.object(provision, "api", side_effect=map(json.dumps, responses)):
@@ -51,3 +57,26 @@ class DraftTests(unittest.TestCase):
         result = self.preview(prototype="https://github.com/alice/example")
         self.assertIn('"repository": "alice/example"', result)
         self.assertIn("a" * 40, result)
+
+    def test_repository_description_takes_precedence(self):
+        result = self.preview(description="A short repository description")
+        self.assertIn('"A short repository description"', result)
+        self.assertNotIn("x" * 349, result)
+
+    def test_repository_description_accepts_350_characters(self):
+        description = "a" * 350
+        self.assertIn('"' + description + '"', self.preview(description=description))
+
+    def test_repository_description_rejects_invalid_values(self):
+        for description in ("", "  ", "_No response_", "a" * 351, "first\nsecond", "test\x00"):
+            with self.subTest(description=repr(description)):
+                with self.assertRaisesRegex(ValueError, "Repository description"):
+                    self.preview(description=description)
+
+    def test_manual_proposal_uses_repository_description(self):
+        result = self.preview(description="Short description", draft=False)
+        self.assertIn('"Short description"', result)
+
+    def test_manual_description_override(self):
+        result = self.preview(description="a" * 351, draft=False, override="Approved override")
+        self.assertIn('"Approved override"', result)
