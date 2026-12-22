@@ -7,6 +7,8 @@ on:
       - 'terraform/**'
       - 'extensions/**'
       - 'scripts/check_extensions.py'
+      - 'scripts/wait_for_terraform_apply.py'
+      - 'tests/test_wait_for_terraform_apply.py'
       - 'scripts/resolve_extension.py'
       - 'scripts/provision_extension.py'
       - 'tests/test_provision_extension.py'
