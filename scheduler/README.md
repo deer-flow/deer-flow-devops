@@ -40,6 +40,14 @@ Connect the existing private Worker `deerflow-scheduler-probe` to
 - Build command: `node --test worker.test.mjs`.
 - Deploy command: `npx --yes wrangler@4.177.0 deploy`.
 
+After connecting the repository, verify the build settings in the Worker's
+dashboard. A subsequent push to the production branch affecting `scheduler/`
+should create a Workers Builds entry linked to the Git commit. Verify the
+build command passed and the deploy command produced a new Worker version in
+Deployments. A connection alone is not proof of a successful deployment.
+A documentation-only change under this directory can validate the trigger
+without modifying the Worker logic or enabling dispatch.
+
 The configuration deliberately retains dashboard variables and disables public
 and preview URLs. Do not create a second Cron Worker. Use a dedicated GitHub
 App installed only on the DevOps repository with Actions read/write; no
