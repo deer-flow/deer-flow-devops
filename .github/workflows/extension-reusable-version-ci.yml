@@ -108,3 +108,32 @@ jobs:
       source_repository: ${{ inputs.source_repository || github.repository }}
       source_ref: ${{ inputs.source_ref || github.sha }}
       test_path: ${{ inputs.test_path }}
+
+  policy:
+    name: version-policy
+    if: always()
+    needs: [candidate, compatibility]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce the required candidate compatibility policy
+        env:
+          CANDIDATE_RESULT: ${{ needs.candidate.result }}
+          VERSION_CHANGED: ${{ needs.candidate.outputs.changed }}
+          COMPATIBILITY_RESULT: ${{ needs.compatibility.result }}
+        run: |
+          if [[ "$CANDIDATE_RESULT" != success ]]; then
+            echo "Candidate planning/build did not succeed ($CANDIDATE_RESULT)."
+            exit 1
+          fi
+          case "$VERSION_CHANGED:$COMPATIBILITY_RESULT" in
+            false:skipped)
+              echo 'No package version change; no extra compatibility checks needed.'
+              ;;
+            true:success)
+              echo 'All required candidate compatibility targets passed; check informational targets separately.'
+              ;;
+            *)
+              echo "Required version compatibility policy failed ($VERSION_CHANGED:$COMPATIBILITY_RESULT)."
+              exit 1
+              ;;
+          esac

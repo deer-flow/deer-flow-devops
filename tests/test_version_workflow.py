@@ -154,3 +154,33 @@ class VersionWorkflowTest(unittest.TestCase):
             subprocess.run([sys.executable, '-c', textwrap.dedent(code)], cwd=root, env=env, check=True)
             self.assertEqual((root / 'extension-tests/demo/__init__.py').read_text(), 'INSTALLED = True\n')
             subprocess.run([sys.executable, '-c', 'from demo import INSTALLED; assert INSTALLED'], cwd=root / 'extension-tests', env=env, check=True)
+
+
+    def test_stable_policy_check_runs_even_if_matrix_failed_or_skipped(self):
+        workflow = (ROOT / '.github/workflows/extension-reusable-version-ci.yml').read_text()
+        policy = workflow.split('  policy:\n', 1)[1]
+        self.assertIn('name: version-policy', policy)
+        self.assertIn('if: always()', policy)
+        self.assertIn('needs: [candidate, compatibility]', policy)
+        self.assertIn('CANDIDATE_RESULT: ${{ needs.candidate.result }}', policy)
+        self.assertIn('COMPATIBILITY_RESULT: ${{ needs.compatibility.result }}', policy)
+
+    def test_policy_gate_rejects_failures_and_accepts_unchanged_or_passed(self):
+        workflow = (ROOT / '.github/workflows/extension-reusable-version-ci.yml').read_text()
+        policy = workflow.split('  policy:\n', 1)[1]
+        code = textwrap.dedent(policy.split('        run: |\n', 1)[1])
+        for candidate, changed, compatibility, expected in [
+            ('success', 'false', 'skipped', 0),
+            ('success', 'true', 'success', 0),
+            ('success', 'true', 'failure', 1),
+            ('success', 'true', 'cancelled', 1),
+            ('success', 'true', 'skipped', 1),
+            ('failure', '', 'skipped', 1),
+            ('cancelled', '', 'skipped', 1),
+            ('success', '', 'skipped', 1),
+        ]:
+            with self.subTest(candidate=candidate, changed=changed, compatibility=compatibility):
+                env = {**os.environ, 'CANDIDATE_RESULT': candidate, 'VERSION_CHANGED': changed,
+                       'COMPATIBILITY_RESULT': compatibility}
+                result = subprocess.run(['bash', '-e', '-c', code], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)

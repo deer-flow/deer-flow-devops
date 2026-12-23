@@ -123,8 +123,11 @@ Unchanged versions skip the additional matrix, even if other metadata changed.
 For a version change, the matrix resolves the extension's baseline, the latest
 formal DeerFlow release and upstream main to immutable commit SHAs. Targets
 with identical commits run once; their labels and required status are combined.
-The baseline is required within the workflow. Make the new policy check a
-required status check where merge protection is desired. A latest stable host not explicitly supported and
+The baseline is required within the workflow. The final stable check name
+`version-compatibility / version-policy` is suitable for required status-check
+configuration; it succeeds for unchanged versions, and fails if candidate
+planning/build or required compatibility checks fail. Do not require dynamic
+matrix job names or informational checks. A latest stable host not explicitly supported and
 latest main are informational: failures are visible in each target job and
 summary but do not block a dev-only extension's version PR. Maintainers can
 declare additional required stable host tags via the space-separated
