@@ -12,20 +12,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify:
-    uses: deer-flow/deer-flow-devops/.github/workflows/extension-reusable-ci.yml@PINNED_DEVOPS_COMMIT
-    with:
-      host_ref: v2.2.0
-
   build:
-    needs: verify
     runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.hosts.outputs.matrix }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           persist-credentials: false
+          path: extension
       - name: Require tag commit on main
+        working-directory: extension
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
@@ -34,6 +32,7 @@ jobs:
         with:
           version: '0.11.1'
       - name: Match tag to package version and name
+        working-directory: extension
         shell: python
         run: |
           import os
@@ -43,16 +42,42 @@ jobs:
           project = tomllib.loads(Path('pyproject.toml').read_text())['project']
           assert project['name'] == os.environ['GITHUB_REPOSITORY'].split('/', 1)[1]
           assert os.environ['GITHUB_REF_NAME'] == 'v' + project['version']
-      - name: Build distributions
-        run: uv build
+      - name: Check out pinned release tools
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: deer-flow/deer-flow-devops
+          ref: PINNED_DEVOPS_COMMIT
+          path: release-tools
+          persist-credentials: false
+      - name: Resolve compatibility targets
+        id: hosts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOST_REF: v2.2.0
+        run: python3 release-tools/scripts/plan_release_hosts.py --host-ref "$HOST_REF" >> "$GITHUB_OUTPUT"
+      - name: Build distributions once
+        working-directory: extension
+        run: uv build --out-dir ../dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: distributions
           path: dist/
           if-no-files-found: error
 
-  publish:
+  verify:
     needs: build
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.build.outputs.matrix) }}
+    uses: deer-flow/deer-flow-devops/.github/workflows/extension-reusable-release-check.yml@PINNED_DEVOPS_COMMIT
+    with:
+      host_ref: ${{ matrix.host_ref }}
+      required: ${{ matrix.required }}
+      label: ${{ matrix.label }}
+      artifact_name: distributions
+
+  publish:
+    needs: verify
     runs-on: ubuntu-latest
     environment: release
     permissions:

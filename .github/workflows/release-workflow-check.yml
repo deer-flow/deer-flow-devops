@@ -1,0 +1,26 @@
+name: Extension release workflow checks
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'template/extension-release.yml'
+      - 'scripts/seed_extension.sh'
+      - 'scripts/plan_release_hosts.py'
+      - 'tests/test_release_workflow.py'
+      - '.github/workflows/extension-reusable-release-check.yml'
+      - '.github/workflows/release-workflow-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s tests -p test_release_workflow.py -v
+      - run: bash -n scripts/seed_extension.sh

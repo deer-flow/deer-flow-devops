@@ -111,6 +111,33 @@ checkout. The manifest pins the source repository, commit and directory separate
 The extension CI checks the wheel and runs the host integration suite at a pinned
 DeerFlow ref. A scheduled call tests against `main` to find future breakage.
 
+### Release compatibility gate
+
+Newly seeded release callers build distributions once and upload the immutable
+`distributions` artifact. Before publishing, they resolve the configured
+`host_ref` and the latest formal DeerFlow release to exact commit SHAs. The
+configured baseline remains required; a different latest stable commit is an
+additional non-blocking discovery target until the extension explicitly adopts
+it. Identical commits are tested only once. This allows a dev-only extension
+with a reviewed pinned snapshot to continue releasing while checking new stable
+hosts rather than silently claiming compatibility with them.
+
+Each matrix job checks, installs and tests the same built wheel against the
+locked host, without rebuilding it. Tests run in a separate staging directory
+using installed wheel package files, as in Registry's compatibility CI. Only
+successful tests produce a `compatibility-<target>` artifact with the package
+version, exact host commit and version, API version, wheel SHA-256 and CI run.
+A failed required target blocks the PyPI publish job; an optional failure never
+produces a successful compatibility receipt. PyPI and GitHub Release download
+the same original distributions after the required verification succeeds.
+
+Existing extension repositories pin their caller workflow to a reviewed DevOps
+commit and are not changed by this template update. Migrate their release
+caller in a reviewed PR. The ordinary PR CI and weekly current-main check retain
+their existing behavior, including extension-specific integration jobs. The
+receipt is a basis for a future, separately authorized Registry PR automation;
+this change does not grant cross-repository write permissions or modify Registry.
+
 ## Extension seed manifests
 
 Use `extensions/report-sections.json` as an example. Set the destination repository,
