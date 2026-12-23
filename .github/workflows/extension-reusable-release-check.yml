@@ -19,6 +19,18 @@ on:
         description: Distributions built once in the calling workflow
         type: string
         required: true
+      source_repository:
+        description: Extension repository (defaults to the release caller; used by the no-publish CI fixture)
+        type: string
+        default: ''
+      source_ref:
+        description: Exact extension commit (defaults to the calling tag commit)
+        type: string
+        default: ''
+      release_tag:
+        description: Expected release tag (defaults to the calling tag)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -40,8 +52,8 @@ jobs:
       - name: Check out the tagged extension tests
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          repository: ${{ github.repository }}
-          ref: ${{ github.sha }}
+          repository: ${{ inputs.source_repository || github.repository }}
+          ref: ${{ inputs.source_ref || github.sha }}
           path: extension
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -59,16 +71,29 @@ jobs:
         run: uv sync --locked --group dev
       - name: Check the exact release wheel against the host API
         working-directory: host
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.source_repository || github.repository }}
+          SOURCE_REF: ${{ inputs.source_ref || github.sha }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           uv run --project backend --no-sync python - <<'PY'
-          import sys
+          import os, subprocess, sys, tomllib
           from pathlib import Path
+          from packaging.utils import canonicalize_name, parse_wheel_filename
+          from packaging.version import Version
           sys.path.insert(0, str(Path('scripts').resolve()))
           from check_extension import check_wheel
           wheels = list(Path('../dist').glob('*.whl'))
           if len(wheels) != 1:
               raise ValueError('Expected exactly one release wheel')
-          check_wheel(Path('../extension').resolve(), wheels[0].resolve())
+          source = Path('../extension').resolve()
+          project = tomllib.loads((source / 'pyproject.toml').read_text())['project']
+          assert project['name'] == os.environ['SOURCE_REPOSITORY'].split('/', 1)[1]
+          assert os.environ['RELEASE_TAG'] == 'v' + project['version']
+          assert subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip() == os.environ['SOURCE_REF']
+          name, version, _, _ = parse_wheel_filename(wheels[0].name)
+          assert name == canonicalize_name(project['name']) and version == Version(project['version'])
+          check_wheel(source, wheels[0].resolve())
           PY
       - name: Install the exact wheel with the host API and harness constrained
         working-directory: host/backend
@@ -80,7 +105,7 @@ jobs:
           PY
           uv pip install --python .venv/bin/python --constraint "$RUNNER_TEMP/host-constraints.txt" ../../dist/*.whl
       - name: Smoke test installed report-sections wheel through host loader
-        if: github.repository == 'deer-flow/deerflow-extension-report-sections'
+        if: (inputs.source_repository || github.repository) == 'deer-flow/deerflow-extension-report-sections'
         working-directory: host/backend
         run: |
           uv run --no-sync python - <<'PY'
@@ -97,7 +122,7 @@ jobs:
           PY
       - name: Stage compatibility tests apart from the source package
         env:
-          PACKAGE: ${{ github.event.repository.name }}
+          SOURCE_REPOSITORY: ${{ inputs.source_repository || github.repository }}
         run: |
           host/backend/.venv/bin/python - <<'PY'
           from importlib.metadata import distribution
@@ -116,7 +141,7 @@ jobs:
           for name in ('scripts', 'examples', 'host_compat', 'docs'):
               if (source / name).is_dir():
                   shutil.copytree(source / name, stage / name)
-          wheel = distribution(os.environ['PACKAGE'])
+          wheel = distribution(os.environ['SOURCE_REPOSITORY'].split('/', 1)[1])
           for file in wheel.files or ():
               if len(file.parts) == 2 and file.name == '__init__.py' and file.parts[0].isidentifier():
                   package = wheel.locate_file(file).parent.resolve()
@@ -134,7 +159,9 @@ jobs:
         env:
           HOST_REF: ${{ inputs.host_ref }}
           REQUIRED: ${{ inputs.required }}
-          PACKAGE: ${{ github.event.repository.name }}
+          SOURCE_REF: ${{ inputs.source_ref || github.sha }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+          SOURCE_REPOSITORY: ${{ inputs.source_repository || github.repository }}
         run: |
           host/backend/.venv/bin/python - <<'PY'
           from importlib.metadata import version
@@ -144,11 +171,12 @@ jobs:
           assert host_sha == os.environ['HOST_REF']
           host_version = tomllib.loads(Path('host/backend/pyproject.toml').read_text())['project']['version']
           wheel, = Path('dist').glob('*.whl')
-          package_version = version(os.environ['PACKAGE'])
-          assert os.environ['GITHUB_REF_NAME'] == 'v' + package_version
+          package = os.environ['SOURCE_REPOSITORY'].split('/', 1)[1]
+          package_version = version(package)
+          assert os.environ['RELEASE_TAG'] == 'v' + package_version
           receipt = {
               'schema_version': 1,
-              'package': os.environ['PACKAGE'],
+              'package': package,
               'version': package_version,
               'host_version': host_version,
               'host_ref': host_sha,
@@ -157,7 +185,10 @@ jobs:
               'status': 'passed',
               'wheel': wheel.name,
               'wheel_sha256': hashlib.sha256(wheel.read_bytes()).hexdigest(),
-              'source_sha': os.environ['GITHUB_SHA'],
+              'source_repository': os.environ['SOURCE_REPOSITORY'],
+              'source_sha': os.environ['SOURCE_REF'],
+              'release_tag': os.environ['RELEASE_TAG'],
+              'event': os.environ['GITHUB_EVENT_NAME'],
               'run_url': f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
           }
           Path('compatibility.json').write_text(json.dumps(receipt, indent=2) + '\n')

@@ -93,7 +93,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
             metadata.mkdir()
             (metadata / 'METADATA').write_text('Name: deerflow-demo\nVersion: 0.1.0\n')
             (metadata / 'RECORD').write_text('demo/__init__.py,,\n')
-            env = {**os.environ, 'PACKAGE': 'deerflow-demo', 'PYTHONPATH': str(site)}
+            env = {**os.environ, 'SOURCE_REPOSITORY': 'deer-flow/deerflow-demo', 'PYTHONPATH': str(site)}
             subprocess.run([sys.executable, '-c', textwrap.dedent(code)], cwd=root, env=env, check=True)
             self.assertEqual((root / 'extension-tests/demo/__init__.py').read_text(), 'INSTALLED = True\n')
             subprocess.run([sys.executable, '-c', 'from demo import INSTALLED; assert INSTALLED'], cwd=root / 'extension-tests', env=env, check=True)
