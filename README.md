@@ -172,3 +172,9 @@ terraform -chdir=terraform validate
 
 These checks need access to package and provider downloads. HCP Terraform
 handles the separate plan and apply stages.
+
+## External extension proposal scheduler
+
+See [Cloudflare scheduler](scheduler/README.md) for the optional ten-minute
+Cron integration, dry-run setup, and operational safeguards. The existing
+GitHub Actions schedule remains the fallback.
