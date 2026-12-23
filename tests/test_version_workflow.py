@@ -1,0 +1,156 @@
+import json
+import os
+import sys
+import textwrap
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class VersionChangeTest(unittest.TestCase):
+    def test_compare_candidate_to_exact_base_not_previous_commit(self):
+        from scripts.plan_version_hosts import version_change
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            def git(*args):
+                return subprocess.check_output(['git', '-C', str(repo), *args], text=True).strip()
+            git('init', '-q')
+            git('config', 'user.name', 'CI Test')
+            git('config', 'user.email', 'ci@example.invalid')
+            (repo / 'README.md').write_text('initial')
+            git('add', '.')
+            git('commit', '-qm', 'initial')
+            initial = git('rev-parse', 'HEAD')
+            (repo / 'pyproject.toml').write_text('[project]\nname="demo"\nversion="0.1.0"\n')
+            git('add', '.')
+            git('commit', '-qm', 'first version')
+            base = git('rev-parse', 'HEAD')
+            self.assertEqual(version_change(repo, initial, base), (None, '0.1.0'))
+            (repo / 'pyproject.toml').write_text('[project]\nname="demo"\nversion="0.1.1"\n')
+            git('commit', '-qam', 'version bump')
+            (repo / 'README.md').write_text('unrelated')
+            git('commit', '-qam', 'follow-up')
+            candidate = git('rev-parse', 'HEAD')
+            self.assertEqual(version_change(repo, base, candidate), ('0.1.0', '0.1.1'))
+            self.assertIsNone(version_change(repo, git('rev-parse', 'HEAD^'), candidate))
+            git('switch', '-qc', 'candidate')
+            git('switch', '-qc', 'base', base)
+            (repo / 'other.md').write_text('base advanced')
+            git('add', 'other.md')
+            git('commit', '-qm', 'base advanced')
+            new_base = git('rev-parse', 'HEAD')
+            git('merge', '--no-ff', '-qm', 'candidate merge', 'candidate')
+            self.assertEqual(version_change(repo, new_base, git('rev-parse', 'HEAD')), ('0.1.0', '0.1.1'))
+            with self.assertRaises(ValueError):
+                version_change(repo, 'main', candidate)
+
+
+class VersionHostPlanTest(unittest.TestCase):
+    def test_baseline_required_latest_stable_and_main_informational(self):
+        from scripts.plan_version_hosts import plan
+        a, b, c = 'a' * 40, 'b' * 40, 'c' * 40
+        fetch = Mock(side_effect=[{'sha': a}, {'tag_name': 'v2.3.0', 'draft': False, 'prerelease': False}, {'sha': b}, {'sha': c}])
+        self.assertEqual(plan('v2.2.0', fetch=fetch), {'include': [
+            {'label': 'baseline', 'host_ref': a, 'required': True},
+            {'label': 'latest-stable', 'host_ref': b, 'required': False},
+            {'label': 'current-main', 'host_ref': c, 'required': False},
+        ]})
+
+    def test_dedup_retains_required_and_all_target_labels(self):
+        from scripts.plan_version_hosts import plan
+        a = 'a' * 40
+        fetch = Mock(side_effect=[{'sha': a}, {'tag_name': 'v2.2.0', 'draft': False, 'prerelease': False}, {'sha': a}, {'sha': a}])
+        self.assertEqual(plan('v2.2.0', fetch=fetch), {'include': [
+            {'label': 'baseline-latest-stable-current-main', 'host_ref': a, 'required': True},
+        ]})
+
+    def test_explicit_required_stable_ref_gates_latest_stable(self):
+        from scripts.plan_version_hosts import plan
+        a, b, c = 'a' * 40, 'b' * 40, 'c' * 40
+        fetch = Mock(side_effect=[{'sha': a}, {'tag_name': 'v2.3.0', 'draft': False, 'prerelease': False}, {'sha': b}, {'sha': c}, {'sha': b}])
+        self.assertEqual(plan('v2.2.0', required_stable_refs=['v2.3.0'], fetch=fetch)['include'][1],
+                         {'label': 'latest-stable-required-v2.3.0', 'host_ref': b, 'required': True})
+
+    def test_reject_unresolvable_or_nonstable_declared_refs(self):
+        from scripts.plan_version_hosts import plan
+        with self.assertRaises(ValueError):
+            plan('../unexpected', fetch=Mock())
+        with self.assertRaises(ValueError):
+            plan('v2.2.0', fetch=Mock(return_value={'sha': 'not-a-sha'}))
+        with self.assertRaises(ValueError):
+            plan('v2.2.0', required_stable_refs=['main'], fetch=Mock())
+
+
+class VersionWorkflowTest(unittest.TestCase):
+    def test_publish_does_not_wait_on_full_host_integration(self):
+        template = (ROOT / 'template/extension-release.yml').read_text()
+        self.assertNotIn('extension-reusable-', template)
+        self.assertNotIn('plan_release_hosts', template)
+        self.assertRegex(template, r'(?m)^  publish:\n    needs: build\n')
+        self.assertIn('Match tag to package version and name', template)
+
+    def test_all_seed_manifests_render_version_ci_with_pinned_ref(self):
+        template = ROOT / 'template/extension-ci.yml'
+        script = (ROOT / 'scripts/seed_extension.sh').read_text()
+        self.assertIn('s/PINNED_DEVOPS_COMMIT/$devops_commit/g', script)
+        commit = 'a' * 40
+        for manifest in sorted((ROOT / 'extensions').glob('*.json')):
+            with self.subTest(manifest=manifest.name):
+                host_ref = json.loads(manifest.read_text())['host_ref']
+                rendered = subprocess.check_output(['sed', '-e', f's/PINNED_DEVOPS_COMMIT/{commit}/g',
+                    '-e', f's#host_ref: v2.2.0#host_ref: {host_ref}#g', str(template)], text=True)
+                self.assertNotIn('PINNED_DEVOPS_COMMIT', rendered)
+                self.assertIn(f'host_ref: {host_ref}', rendered)
+                self.assertIn(f'devops_ref: {commit}', rendered)
+                self.assertIn(f'extension-reusable-version-ci.yml@{commit}', rendered)
+                self.assertIn("if: github.event_name == 'pull_request'", rendered)
+                self.assertIn('current-main:', rendered)
+
+    def test_version_matrix_builds_once_and_skips_unchanged_version(self):
+        workflow = (ROOT / '.github/workflows/extension-reusable-version-ci.yml').read_text()
+        self.assertIn("if: steps.plan.outputs.changed == 'true'", workflow)
+        self.assertIn("if: needs.candidate.outputs.changed == 'true'", workflow)
+        self.assertEqual(workflow.count('uv build '), 1)
+        self.assertIn('pull_request.base.sha', workflow)
+        self.assertIn('fromJSON(needs.candidate.outputs.matrix)', workflow)
+        self.assertNotIn('pull_request_target', workflow)
+        self.assertNotIn('id-token: write', workflow)
+
+    def test_candidate_verifier_never_rebuilds_or_claims_publication_evidence(self):
+        verifier = (ROOT / '.github/workflows/extension-reusable-candidate-check.yml').read_text()
+        self.assertNotIn('uv build', verifier)
+        self.assertIn('actions/download-artifact@', verifier)
+        self.assertIn('check_wheel(', verifier)
+        self.assertIn('continue-on-error: ${{ !inputs.required }}', verifier)
+        self.assertIn('if: failure()', verifier)
+        self.assertIn('candidate-compatibility-${{ inputs.label }}', verifier)
+        self.assertIn("'stage': 'candidate'", verifier)
+        self.assertNotIn('release_tag', verifier)
+
+    def test_test_stage_copies_installed_wheel_files_not_checkout_source(self):
+        workflow = (ROOT / '.github/workflows/extension-reusable-candidate-check.yml').read_text()
+        stage_step = workflow.split('- name: Stage compatibility tests apart from the source package', 1)[1]
+        code = stage_step.split("<<'PY'\n", 1)[1].split('          PY\n', 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'extension'
+            (source / 'tests').mkdir(parents=True)
+            (source / 'demo').mkdir()
+            (source / 'demo/__init__.py').write_text('SOURCE_ONLY = True\n')
+            (source / 'tests/test_demo.py').write_text('from demo import INSTALLED\nassert INSTALLED\n')
+            site = root / 'site'
+            (site / 'demo').mkdir(parents=True)
+            (site / 'demo/__init__.py').write_text('INSTALLED = True\n')
+            metadata = site / 'deerflow_demo-0.1.0.dist-info'
+            metadata.mkdir()
+            (metadata / 'METADATA').write_text('Name: deerflow-demo\nVersion: 0.1.0\n')
+            (metadata / 'RECORD').write_text('demo/__init__.py,,\n')
+            env = {**os.environ, 'SOURCE_REPOSITORY': 'deer-flow/deerflow-demo', 'PYTHONPATH': str(site)}
+            subprocess.run([sys.executable, '-c', textwrap.dedent(code)], cwd=root, env=env, check=True)
+            self.assertEqual((root / 'extension-tests/demo/__init__.py').read_text(), 'INSTALLED = True\n')
+            subprocess.run([sys.executable, '-c', 'from demo import INSTALLED; assert INSTALLED'], cwd=root / 'extension-tests', env=env, check=True)

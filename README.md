@@ -111,32 +111,62 @@ checkout. The manifest pins the source repository, commit and directory separate
 The extension CI checks the wheel and runs the host integration suite at a pinned
 DeerFlow ref. A scheduled call tests against `main` to find future breakage.
 
-### Release compatibility gate
+### Compatibility before a version release
 
-Newly seeded release callers build distributions once and upload the immutable
-`distributions` artifact. Before publishing, they resolve the configured
-`host_ref` and the latest formal DeerFlow release to exact commit SHAs. The
-configured baseline remains required; a different latest stable commit is an
-additional non-blocking discovery target until the extension explicitly adopts
-it. Identical commits are tested only once. This allows a dev-only extension
-with a reviewed pinned snapshot to continue releasing while checking new stable
-hosts rather than silently claiming compatibility with them.
+The normal integration job still tests every PR against the extension's reviewed
+baseline. The scheduled/manual current-main job continues to discover upstream
+changes. On pull requests, a separate `version-compatibility` job compares
+`project.version` in `pyproject.toml` at the PR base and the candidate merge
+commit. It includes the first version when the base has no package metadata.
+Unchanged versions skip the additional matrix, even if other metadata changed.
 
-Each matrix job checks, installs and tests the same built wheel against the
-locked host, without rebuilding it. Tests run in a separate staging directory
-using installed wheel package files, as in Registry's compatibility CI. Only
-successful tests produce a `compatibility-<target>` artifact with the package
-version, exact host commit and version, API version, wheel SHA-256 and CI run.
-A failed required target blocks the PyPI publish job; an optional failure never
-produces a successful compatibility receipt. PyPI and GitHub Release download
-the same original distributions after the required verification succeeds.
+For a version change, the matrix resolves the extension's baseline, the latest
+formal DeerFlow release and upstream main to immutable commit SHAs. Targets
+with identical commits run once; their labels and required status are combined.
+The baseline is required within the workflow. Make the new policy check a
+required status check where merge protection is desired. A latest stable host not explicitly supported and
+latest main are informational: failures are visible in each target job and
+summary but do not block a dev-only extension's version PR. Maintainers can
+declare additional required stable host tags via the space-separated
+`required_stable_refs` input. Do so only when committing to support that host;
+a prior compatibility receipt is not a support policy.
 
-Existing extension repositories pin their caller workflow to a reviewed DevOps
-commit and are not changed by this template update. Migrate their release
-caller in a reviewed PR. The ordinary PR CI and weekly current-main check retain
-their existing behavior, including extension-specific integration jobs. The
-receipt is a basis for a future, separately authorized Registry PR automation;
-this change does not grant cross-repository write permissions or modify Registry.
+The candidate wheel is built once and the same artifact is installed on each
+locked host. Successful checks upload a `candidate-compatibility-<target>`
+receipt containing the candidate source SHA, version, host SHA/version/API,
+wheel checksum and CI run. A failed optional target does not produce a
+successful receipt. This is **PR-time candidate evidence**, not proof that a
+later published wheel is identical or compatible. Registry PRs separately
+validate the actual published artifact and govern Marketplace version updates.
+
+The release workflow remains responsible for verifying the tag matches the
+package name/version on main, building distributions, and publishing to PyPI
+and GitHub Releases. No full host matrix is added to tag-time publication.
+
+#### Migrating an existing extension
+
+Previously generated callers use an immutable DevOps commit. The new jobs
+require a reviewed PR in each existing extension repo; merging DevOps alone
+does not change those callers. Extend the existing `.github/workflows/ci.yml`
+job list (preserving its extension-specific service/browser checks):
+
+```yaml
+  version-compatibility:
+    if: github.event_name == 'pull_request'
+    uses: deer-flow/deer-flow-devops/.github/workflows/extension-reusable-version-ci.yml@<reviewed-devops-commit>
+    with:
+      host_ref: <existing-reviewed-host-ref>
+      devops_ref: <reviewed-devops-commit>
+      # required_stable_refs: 'v2.2.0 v2.3.0' # only explicitly supported stable tags
+```
+
+Use the same full reviewed DevOps commit for the workflow and planner checkout.
+Once the new PR check is in place and verified, adapt the existing release
+workflow to the lightweight template, preserving any extension-specific
+packaging/publishing requirements. Do not remove the ordinary compatibility
+job or scheduled main check. Candidate results are useful before merging a
+version PR; after publishing, the author submits a Registry PR for the exact
+version and its compatibility checks. No workflow here writes to Registry.
 
 ## Extension seed manifests
 

@@ -1,43 +1,47 @@
-name: Verify extension release artifact
+name: Verify extension candidate wheel
 
 on:
   workflow_call:
     inputs:
       host_ref:
-        description: Exact DeerFlow commit resolved by the release plan
+        description: Exact DeerFlow commit resolved by the candidate plan
         type: string
         required: true
       required:
-        description: Whether this compatibility target gates publication
+        description: Whether this compatibility target gates the version PR
         type: boolean
         required: true
       label:
-        description: Unique release matrix target name
+        description: Unique candidate matrix target name
         type: string
         required: true
       artifact_name:
-        description: Distributions built once in the calling workflow
+        description: Candidate wheel built once in the calling workflow
         type: string
         required: true
       source_repository:
-        description: Extension repository (defaults to the release caller; used by the no-publish CI fixture)
+        description: Extension repository (defaults to the PR caller; used by the no-publish CI fixture)
         type: string
         default: ''
       source_ref:
-        description: Exact extension commit (defaults to the calling tag commit)
+        description: Exact extension commit (defaults to the checked PR merge commit)
         type: string
         default: ''
-      release_tag:
-        description: Expected release tag (defaults to the calling tag)
+      candidate_version:
+        description: Expected version from the candidate pyproject.toml
         type: string
-        default: ''
+        required: true
+      test_path:
+        description: Pytest target relative to staged extension tests
+        type: string
+        default: tests
 
 permissions:
   contents: read
 
 jobs:
   integration:
-    name: Release wheel (${{ inputs.label }})
+    name: Candidate wheel (${{ inputs.label }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     continue-on-error: ${{ !inputs.required }}
@@ -49,7 +53,7 @@ jobs:
           ref: ${{ inputs.host_ref }}
           path: host
           persist-credentials: false
-      - name: Check out the tagged extension tests
+      - name: Check out the candidate extension tests
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: ${{ inputs.source_repository || github.repository }}
@@ -69,12 +73,12 @@ jobs:
       - name: Install the locked host
         working-directory: host/backend
         run: uv sync --locked --group dev
-      - name: Check the exact release wheel against the host API
+      - name: Check the exact candidate wheel against the host API
         working-directory: host
         env:
           SOURCE_REPOSITORY: ${{ inputs.source_repository || github.repository }}
           SOURCE_REF: ${{ inputs.source_ref || github.sha }}
-          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+          CANDIDATE_VERSION: ${{ inputs.candidate_version }}
         run: |
           uv run --project backend --no-sync python - <<'PY'
           import os, subprocess, sys, tomllib
@@ -85,11 +89,11 @@ jobs:
           from check_extension import check_wheel
           wheels = list(Path('../dist').glob('*.whl'))
           if len(wheels) != 1:
-              raise ValueError('Expected exactly one release wheel')
+              raise ValueError('Expected exactly one candidate wheel')
           source = Path('../extension').resolve()
           project = tomllib.loads((source / 'pyproject.toml').read_text())['project']
           assert project['name'] == os.environ['SOURCE_REPOSITORY'].split('/', 1)[1]
-          assert os.environ['RELEASE_TAG'] == 'v' + project['version']
+          assert os.environ['CANDIDATE_VERSION'] == project['version']
           assert subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip() == os.environ['SOURCE_REF']
           name, version, _, _ = parse_wheel_filename(wheels[0].name)
           assert name == canonicalize_name(project['name']) and version == Version(project['version'])
@@ -149,18 +153,19 @@ jobs:
               elif len(file.parts) == 1 and file.suffix == '.py' and file.stem.isidentifier():
                   shutil.copy2(wheel.locate_file(file), stage / file.name)
           PY
-      - name: Run compatibility tests against the release wheel
+      - name: Run compatibility tests against the candidate wheel
         id: integration-tests
         working-directory: extension-tests
         env:
           PYTHONPATH: ${{ github.workspace }}/host/backend
-        run: ../host/backend/.venv/bin/python -m pytest -q tests
-      - name: Write successful compatibility evidence
+          EXTENSION_TEST_PATH: ${{ inputs.test_path }}
+        run: ../host/backend/.venv/bin/python -m pytest -q "./$EXTENSION_TEST_PATH"
+      - name: Write successful candidate test receipt
         env:
           HOST_REF: ${{ inputs.host_ref }}
           REQUIRED: ${{ inputs.required }}
           SOURCE_REF: ${{ inputs.source_ref || github.sha }}
-          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+          CANDIDATE_VERSION: ${{ inputs.candidate_version }}
           SOURCE_REPOSITORY: ${{ inputs.source_repository || github.repository }}
         run: |
           host/backend/.venv/bin/python - <<'PY'
@@ -173,7 +178,7 @@ jobs:
           wheel, = Path('dist').glob('*.whl')
           package = os.environ['SOURCE_REPOSITORY'].split('/', 1)[1]
           package_version = version(package)
-          assert os.environ['RELEASE_TAG'] == 'v' + package_version
+          assert package_version == os.environ['CANDIDATE_VERSION']
           receipt = {
               'schema_version': 1,
               'package': package,
@@ -187,16 +192,24 @@ jobs:
               'wheel_sha256': hashlib.sha256(wheel.read_bytes()).hexdigest(),
               'source_repository': os.environ['SOURCE_REPOSITORY'],
               'source_sha': os.environ['SOURCE_REF'],
-              'release_tag': os.environ['RELEASE_TAG'],
+              'stage': 'candidate',
               'event': os.environ['GITHUB_EVENT_NAME'],
               'run_url': f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
           }
           Path('compatibility.json').write_text(json.dumps(receipt, indent=2) + '\n')
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write(f"Verified {receipt['package']} {receipt['version']} on DeerFlow {host_version} ({host_sha}).\n")
+              summary.write(f"Candidate {receipt['package']} {receipt['version']} passed on DeerFlow {host_version} ({host_sha}). Not published-wheel evidence.\n")
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: compatibility-${{ inputs.label }}
+          name: candidate-compatibility-${{ inputs.label }}
           path: compatibility.json
           if-no-files-found: error
+      - name: Report failed compatibility target
+        if: failure()
+        env:
+          TARGET: ${{ inputs.label }}
+          HOST_REF: ${{ inputs.host_ref }}
+          REQUIRED: ${{ inputs.required }}
+        run: |
+          printf 'Candidate check **failed**: %s (%s, required=%s). No successful receipt. See the failed step.\n' "$TARGET" "$HOST_REF" "$REQUIRED" >> "$GITHUB_STEP_SUMMARY"
