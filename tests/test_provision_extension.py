@@ -11,8 +11,10 @@ from scripts import provision_extension as provision
 class DraftTests(unittest.TestCase):
     def preview(self, hosting="Yes, I would like a repository under deer-flow",
                 prototype="", records=None, description=None,
-                draft=True, override=None):
+                draft=True, override=None, require_review=False, labels=(), state="open"):
         issue = {
+            "state": state,
+            "labels": [{"name": label} for label in labels],
             "user": {"login": "alice"},
             "body": (
                 "### Extension name\r\ndeerflow-extension-demo\r\n"
@@ -25,7 +27,7 @@ class DraftTests(unittest.TestCase):
         }
         responses = [issue, records or [], {"tag_name": "v2.2.0"}, {"sha": "a" * 40}]
         args = SimpleNamespace(
-            issue="123456789", require_review=False, draft=draft, dry_run=True, force=False,
+            issue="123456789", require_review=require_review, draft=draft, dry_run=True, force=False,
             maintainer=None if draft else ["alice"], collaborator=[],
             host_ref=None if draft else "v2.2.0", id=None,
             description=override, source_ref=None, source_path=None,
@@ -42,6 +44,23 @@ class DraftTests(unittest.TestCase):
     def test_only_explicit_hosting(self):
         for answer in ("", "Not under deer-flow", "Discuss first"):
             self.assertIn("Skipping", self.preview(answer))
+
+    def test_auto_draft_requires_provision_approval(self):
+        for labels in ((), ("extension",), ("extension:provision-approved-other",)):
+            with self.subTest(labels=labels):
+                self.assertIn("Skipping", self.preview(require_review=True, labels=labels))
+        for labels in (("extension:provision-approved",),
+                       ("extension", "extension:provision-approved")):
+            with self.subTest(labels=labels):
+                self.assertIn("proposal-123456789-demo", self.preview(require_review=True, labels=labels))
+
+    def test_auto_draft_still_requires_open_issue_and_hosting(self):
+        labels = ("extension:provision-approved",)
+        self.assertIn("Skipping", self.preview(require_review=True, labels=labels, state="closed"))
+        self.assertIn("Skipping", self.preview(require_review=True, labels=labels, hosting="Discuss first"))
+
+    def test_manual_draft_can_bypass_auto_approval(self):
+        self.assertIn("proposal-123456789-demo", self.preview(labels=("extension",)))
 
     def test_existing_reference(self):
         record = {"number": 7, "body": "https://github.com/bytedance/deer-flow/issues/123456789"}

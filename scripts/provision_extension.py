@@ -13,6 +13,7 @@ from string import Template
 ROOT = Path(__file__).resolve().parents[1]
 SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 HOSTING_REQUEST = "Yes, I would like a repository under deer-flow"
+PROVISION_APPROVAL_LABEL = "extension:provision-approved"
 
 
 def proposal_fields(issue):
@@ -23,7 +24,7 @@ def proposal_fields(issue):
 
 def reviewed(issue):
     return issue.get("state") == "open" and "pull_request" not in issue and any(
-        label["name"].lower() == "extension" for label in issue.get("labels", [])
+        label["name"] == PROVISION_APPROVAL_LABEL for label in issue.get("labels", [])
     )
 
 
@@ -243,7 +244,7 @@ def run(args):
     if args.issue:
         data = proposal(args.issue, args.require_review)
         if data is None:
-            print("Skipping proposal without an open issue and extension label.")
+            print(f"Skipping proposal without an open issue and {PROVISION_APPROVAL_LABEL} label.")
             return
         name, summary, links, number, hosting, author, repository_description = data
     else:
@@ -377,7 +378,7 @@ if __name__ == "__main__":
     parser.add_argument("--draft", action="store_true", help="Open a draft PR")
     parser.add_argument("--force", action="store_true", help="Preview duplicates")
     parser.add_argument("--require-review", action="store_true",
-                        help="Require an open issue with the extension label")
+                        help=f"Require an open issue with the {PROVISION_APPROVAL_LABEL} label")
     args = parser.parse_args()
     if args.require_review and not args.issue:
         parser.error("--require-review requires --issue")
