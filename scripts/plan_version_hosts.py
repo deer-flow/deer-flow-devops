@@ -78,7 +78,7 @@ def plan(baseline, *, required_stable_refs=(), fetch=github):
     add('latest-stable', resolve(tag, fetch), False)
     add('current-main', resolve('main', fetch), False)
     for ref in dict.fromkeys(required_stable_refs):
-        add('required-' + ref, resolve(ref, fetch), True)
+        add('required-' + ref.replace('.', '-'), resolve(ref, fetch), True)
     return {'include': include}
 
 

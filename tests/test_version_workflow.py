@@ -75,7 +75,7 @@ class VersionHostPlanTest(unittest.TestCase):
         a, b, c = 'a' * 40, 'b' * 40, 'c' * 40
         fetch = Mock(side_effect=[{'sha': a}, {'tag_name': 'v2.3.0', 'draft': False, 'prerelease': False}, {'sha': b}, {'sha': c}, {'sha': b}])
         self.assertEqual(plan('v2.2.0', required_stable_refs=['v2.3.0'], fetch=fetch)['include'][1],
-                         {'label': 'latest-stable-required-v2.3.0', 'host_ref': b, 'required': True})
+                         {'label': 'latest-stable-required-v2-3-0', 'host_ref': b, 'required': True})
 
     def test_reject_unresolvable_or_nonstable_declared_refs(self):
         from scripts.plan_version_hosts import plan
@@ -330,3 +330,23 @@ class CustomReleaseCheckTest(unittest.TestCase):
         self.assertIn('release_check: ${{ needs.host-policy.outputs.release_check == \'true\' }}', ci)
         self.assertIn('release_check: ${{ needs.prepare.outputs.release_check == \'true\' }}', release)
         self.assertNotIn('Run declared release check', release.split('  publish:\n')[1])
+
+    def test_ordinary_release_check_validates_pin_before_checkout(self):
+        workflow=(ROOT/'.github/workflows/extension-reusable-ci.yml').read_text()
+        gate=workflow.split('- name: Validate declared release check revision',1)[1].split('- name: Check out pinned release-check runner',1)[0]
+        source=textwrap.dedent(gate.split('run: |\n',1)[1])
+        for ref, expected in [('',1),('main',1),('abc123',1),('a'*40,0)]:
+            result=subprocess.run(['bash','-e','-c',source],env={**os.environ,'DEVOPS_REF':ref},capture_output=True,text=True)
+            self.assertEqual(result.returncode,expected,result.stdout+result.stderr)
+
+    def test_ordinary_install_and_release_gate_require_one_wheel(self):
+        workflow=(ROOT/'.github/workflows/extension-reusable-ci.yml').read_text()
+        for step, folder in [('Build and install the extension wheel','dist'),('Run declared release check','host/dist')]:
+            code=workflow.split('- name: '+step,1)[1].split('        run: |\n',1)[1].split('      - name:',1)[0]
+            guard=textwrap.dedent(code[code.index('          shopt -s nullglob'):code.index('          # Exactly one wheel has been selected.')])
+            for n in (0,1,2):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root=Path(tmp); dist=root/folder;dist.mkdir(parents=True)
+                    for i in range(n): (dist/(str(i)+'.whl')).write_bytes(b'wheel')
+                    result=subprocess.run(['bash','-e','-c',guard],cwd=root,capture_output=True,text=True)
+                    self.assertEqual(result.returncode,0 if n==1 else 1,result.stdout+result.stderr)

@@ -241,3 +241,54 @@ class ReleaseCandidateTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gate.verify_receipts(TARGETS,{"baseline":{**receipt,"release_check":status}},**kw)
         self.assertEqual(gate.verify_receipts(TARGETS,{"baseline":{**receipt,"release_check":"passed"}},**kw),[TARGETS[0]])
+
+    def test_planner_to_seal_with_extra_required_stable_and_custom_gate(self):
+        from scripts.plan_version_hosts import plan
+        from scripts.host_policy import policy_from_values
+
+        for same_host in (False, True):
+            latest = HOST if same_host else "e"*40
+            refs = {"v2.2.0":HOST, "v2.3.0":latest, "main":"f"*40}
+            def fetch(path):
+                if path == "/releases/latest":
+                    return {"tag_name":"v2.3.0","draft":False,"prerelease":False}
+                return {"sha":refs[path.removeprefix("/commits/")]}
+            targets = plan("v2.2.0", required_stable_refs=["v2.3.0"], fetch=fetch)["include"]
+            required = [x for x in targets if x["required"]]
+            self.assertEqual(len(required), 1 if same_host else 2)
+            for enabled in (False, True):
+                with self.subTest(same_host=same_host, enabled=enabled), TemporaryDirectory() as tmp:
+                    root=Path(tmp)
+                    wheels=root/"wheels"; wheels.mkdir(); (wheels/WHEEL).write_bytes(PAYLOAD)
+                    sdists=root/"sdists"; sdists.mkdir(); (sdists/SDIST).write_bytes(SOURCE)
+                    receipts=root/"receipts"; receipts.mkdir()
+                    for target in required:
+                        folder=receipts/f"candidate-compatibility-{target['label']}-2"; folder.mkdir()
+                        receipt=dict(schema_version=1, stage="candidate", source_repository=REPO,
+                            source_sha=SHA, package=REPO.split("/")[1], version="0.1.0",
+                            host_ref=target["host_ref"], required=True, status="passed",
+                            wheel=WHEEL, wheel_sha256=DIGEST, event="push", run_url=RUN_URL,
+                            dependency_delta=DELTAS, release_check="passed" if enabled else "not_configured")
+                        (folder/"compatibility.json").write_text(json.dumps(receipt))
+                    output=root/"release-candidate.json"
+                    env=dict(SOURCE_REPOSITORY=REPO,SOURCE_SHA=SHA,SOURCE_TREE=TREE,CANDIDATE_VERSION="0.1.0",
+                        DEVOPS_REF=PIN,BASELINE_REF="v2.2.0",REQUIRED_STABLE_REFS="v2.3.0",
+                        RELEASE_CHECK=str(enabled).lower(),GITHUB_RUN_ATTEMPT="2",GITHUB_RUN_ID=str(RUN_ID),
+                        GITHUB_EVENT_NAME="push",GITHUB_REPOSITORY=REPO,MATRIX=json.dumps({"include":targets}))
+                    with patch.dict(os.environ,env,clear=True):
+                        gate.seal(SimpleNamespace(wheels=wheels,sdists=sdists,receipts=receipts,output=output))
+                    ev=json.loads(output.read_text())
+                    self.assertEqual(ev["registry_required_hosts"], policy_from_values("v2.2.0",["v2.3.0"]).registry_claims)
+                    self.assertTrue(all(gate.LABEL.fullmatch(x["label"]) for x in targets))
+                    assets=root/"assets";assets.mkdir()
+                    (assets/WHEEL).write_bytes(PAYLOAD);(assets/SDIST).write_bytes(SOURCE)
+                    self.assertEqual(gate.verify_bundle(ev,assets,{"release_check":enabled}), (WHEEL, SDIST))
+                    _,run,jobs=fixture()
+                    jobs=jobs[:1]
+                    for target in required:
+                        steps=[{"name":"Run compatibility tests against the candidate wheel","conclusion":"success"},
+                               {"name":"Write successful candidate test receipt","conclusion":"success"}]
+                        if enabled:steps.append({"name":"Run declared release check","conclusion":"success"})
+                        jobs.append({"name":f"version-compatibility / compatibility ({target['label']}, {target['host_ref']}, true) / Candidate wheel ({target['label']})","conclusion":"success","steps":steps})
+                    self.assertEqual(self.validate(ev,run,jobs,required_hosts={x["host_ref"] for x in required},
+                        required_stable_refs=["v2.3.0"],release_check=enabled), (WHEEL,SDIST))

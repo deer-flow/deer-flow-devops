@@ -59,7 +59,14 @@ jobs:
         working-directory: host
         run: |
           uv build ../extension --wheel --out-dir dist
-          uv pip install --python backend/.venv/bin/python dist/*.whl
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          if (( ${#wheels[@]} != 1 )); then
+            echo "Expected exactly one built extension wheel" >&2
+            exit 1
+          fi
+          # Exactly one wheel has been selected.
+          uv pip install --python backend/.venv/bin/python "${wheels[0]}"
       - name: Smoke test installed report-sections wheel through host loader
         if: github.repository == 'deer-flow/deerflow-extension-report-sections'
         working-directory: host/backend
@@ -82,6 +89,15 @@ jobs:
         env:
           EXTENSION_TEST_PATH: ${{ inputs.test_path }}
         run: uv run --project ../host/backend --no-sync python -m pytest -q "./$EXTENSION_TEST_PATH"
+      - name: Validate declared release check revision
+        if: inputs.release_check
+        env:
+          DEVOPS_REF: ${{ inputs.devops_ref }}
+        run: |
+          if [[ ! "$DEVOPS_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Opt-in release checks require an immutable DevOps revision" >&2
+            exit 1
+          fi
       - name: Check out pinned release-check runner
         if: inputs.release_check
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -96,6 +112,13 @@ jobs:
           DEVOPS_REF: ${{ inputs.devops_ref }}
         run: |
           test "$(git -C version-tools rev-parse HEAD)" = "$DEVOPS_REF"
+          shopt -s nullglob
+          wheels=(host/dist/*.whl)
+          if (( ${#wheels[@]} != 1 )); then
+            echo "Expected exactly one built extension wheel" >&2
+            exit 1
+          fi
+          # Exactly one wheel has been selected.
           host/backend/.venv/bin/python version-tools/scripts/host_policy.py extension/.github/deerflow-compatibility.toml \
-            --run-release-check --host host --wheel host/dist/*.whl --python host/backend/.venv/bin/python \
+            --run-release-check --host host --wheel "${wheels[0]}" --python host/backend/.venv/bin/python \
             --host-sha "$(git -C host rev-parse HEAD)"
