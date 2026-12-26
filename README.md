@@ -253,9 +253,14 @@ The runner executes the script with Bash in the host backend directory after
 installing the wheel. It provides `DEERFLOW_HOST_DIR`,
 `DEERFLOW_EXTENSION_SOURCE`, `DEERFLOW_WHEEL`, `DEERFLOW_PYTHON`, and
 `DEERFLOW_HOST_SHA`; use the supplied Python executable to test the installed
-wheel, not the source package. The extension owns specialist setup and tests
-(e.g. Chromium). The check must exit nonzero on failure. It runs in the
-read-only verification job, not in the publishing job.
+wheel, not the source package. Keep the host backend as the working directory
+when invoking `"$DEERFLOW_PYTHON" -m pytest`: changing to
+`DEERFLOW_EXTENSION_SOURCE` can cause Python to import the checkout instead of
+the installed wheel. The `uv` executable is available on `PATH` in ordinary CI
+and candidate verification (including tag fallback), so specialist checks can
+use it to prepare additional isolated environments. The extension owns
+specialist setup and tests (e.g. Chromium). The check must exit nonzero on
+failure. It runs in the read-only verification job, not in the publishing job.
 
 Ordinary PR/main CI gives early feedback. The candidate matrix runs the same
 gate on the actual candidate wheel on each host: required failures prevent a
