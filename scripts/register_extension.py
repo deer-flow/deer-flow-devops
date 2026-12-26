@@ -19,6 +19,7 @@ import os
 import re
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -33,7 +34,7 @@ RELEASE = re.compile(r"v(\d+\.\d+\.\d+)")
 
 
 def api(endpoint, *, method="GET", payload=None):
-    """Call the GitHub API through gh."""
+    """Call the GitHub API through gh, with the Registry-scoped token."""
     command = ["gh", "api", endpoint]
     if method != "GET":
         command += ["-X", method]
@@ -56,11 +57,15 @@ def fetch_json(url):
 
 
 def api_json(path):
-    """Read a GitHub API document, authenticated when a token is available."""
-    headers = {"Accept": "application/vnd.github+json"}
-    token = os.environ.get("GH_TOKEN", "")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    """Read a public GitHub document for an extension repository.
+
+    Extension repositories are public, so these reads need no credential. The
+    short-lived token is scoped to the Registry and must not be used here.
+    """
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "deer-flow-devops-register",
+    }
     request = urllib.request.Request(f"https://api.github.com/{path}", headers=headers)
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.load(response)
@@ -80,8 +85,8 @@ def hosted_extensions():
     return extensions
 
 
-def published_version(package):
-    """The newest version published to PyPI with a usable wheel."""
+def published_release(package):
+    """The newest published version and the wheel that carries it."""
     try:
         release = fetch_json(PYPI_URL.format(package=package))
     except urllib.error.HTTPError as error:
@@ -95,7 +100,53 @@ def published_version(package):
         file for file in release["urls"]
         if file["packagetype"] == "bdist_wheel" and not file["yanked"]
     ]
-    return version if wheels else None
+    if not wheels:
+        return None
+    wheel = wheels[0]
+    return {
+        "version": version,
+        "wheel": wheel["filename"],
+        "sha256": wheel.get("digests", {}).get("sha256", ""),
+    }
+
+
+def source_release(extension, version):
+    """The GitHub release and the immutable commit of its tag.
+
+    A version that only exists on PyPI is not a release, so it never becomes a
+    registration candidate.
+    """
+    tag = f"v{version}"
+    try:
+        release = api_json(f"repos/{extension['id']}/releases/tags/{tag}")
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return None
+        raise
+    if release.get("draft") or release.get("prerelease") or release.get("tag_name") != tag:
+        return None
+    reference = api_json(f"repos/{extension['id']}/git/ref/tags/{tag}")
+    sha = reference["object"]["sha"]
+    if reference["object"]["type"] == "tag":
+        sha = api_json(f"repos/{extension['id']}/git/tags/{sha}")["object"]["sha"]
+    return {"tag": tag, "commit": sha, "url": release["html_url"]}
+
+
+def manifest_at(extension, ref, package):
+    """The packaged documentation manifest, read at an immutable source ref."""
+    path = f"{package.replace('-', '_')}/deerflow-extension.json"
+    try:
+        record = api_json(f"repos/{extension['id']}/contents/{path}?ref={ref}")
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        return None
+    if record.get("type") != "file":
+        return None
+    manifest = json.loads(base64.b64decode(record["content"]).decode("utf-8"))
+    if not manifest.get("id") or not manifest.get("locales"):
+        return None
+    return path
 
 
 def catalog():
@@ -108,40 +159,86 @@ def candidates(extensions, entries):
     found = []
     for slug in sorted(extensions):
         extension = extensions[slug]
-        version = published_version(extension["package"])
-        if not version:
+        release = published_release(extension["package"])
+        if not release:
             continue
+        version = release["version"]
         entry = entries.get(extension["id"])
         if entry and version in entry.get("compatibility", {}):
             continue
-        found.append((slug, extension, version))
+        source = source_release(extension, version)
+        if not source:
+            print(
+                f"{extension['package']} {version} has no published source release; skipping."
+            )
+            continue
+        found.append((slug, extension, version, source, release))
     return found
 
 
-def catalog_file(filename):
+def catalog_file(filename, ref="main"):
     """The committed catalog record and its blob SHA, when the file exists."""
     try:
-        record = json.loads(api(f"repos/{REGISTRY}/contents/{CATALOG_DIRECTORY}/{filename}"))
+        record = json.loads(api(
+            f"repos/{REGISTRY}/contents/{CATALOG_DIRECTORY}/{filename}?ref={ref}"
+        ))
     except subprocess.CalledProcessError:
         return None, None
     content = base64.b64decode(record["content"]).decode("utf-8")
     return json.loads(content), record["sha"]
 
 
-def manifest_path(extension):
-    """The packaged documentation manifest, when the extension ships one."""
-    package = extension["package"].replace("-", "_")
-    path = f"{package}/deerflow-extension.json"
+def branch_exists(branch):
+    """Whether the Registry already has a branch with this name."""
     try:
-        api_json(f"repos/{extension['id']}/contents/{path}")
-    except urllib.error.HTTPError as error:
-        if error.code not in (403, 404):
-            raise
-        return None
-    return path
+        api(f"repos/{REGISTRY}/git/ref/heads/{branch}")
+    except subprocess.CalledProcessError:
+        return False
+    return True
 
 
-def build_entry(extension, version, existing):
+def open_pull_requests():
+    """Every open Registry pull request, across pages."""
+    pulls = []
+    page = 1
+    while True:
+        batch = json.loads(api(
+            f"repos/{REGISTRY}/pulls?state=open&per_page=100&page={page}"
+        ))
+        if not batch:
+            break
+        pulls.extend(batch)
+        if len(batch) < 100:
+            break
+        page += 1
+    return pulls
+
+
+def pull_changes(pull):
+    """The files an open pull request changes."""
+    files = json.loads(api(
+        f"repos/{REGISTRY}/pulls/{pull['number']}/files?per_page=100"
+    ))
+    return {file["filename"] for file in files}
+
+
+def already_registered(pulls, filename, version):
+    """Whether an open pull request already registers this version.
+
+    Manual submissions are considered as well, not only the branches this
+    script creates, so a release is never registered twice.
+    """
+    target = f"{CATALOG_DIRECTORY}/{filename}"
+    for pull in pulls:
+        if target not in pull_changes(pull):
+            continue
+        entry, _ = catalog_file(filename, ref=pull["head"]["ref"])
+        if entry and version in entry.get("compatibility", {}):
+            return pull["number"]
+    return None
+
+
+def build_entry(extension, version, existing, source):
     """The catalog record for a release, keeping everything already recorded."""
     if existing:
         # An existing record keeps the display metadata a maintainer chose.
@@ -161,7 +258,7 @@ def build_entry(extension, version, existing):
                 "issue_url": f"https://github.com/{extension['id']}/issues",
             },
         }
-        path = manifest_path(extension)
+        path = manifest_at(extension, source["tag"], extension["package"])
         if path:
             entry["documentation"] = {"manifest_path": path}
         else:
@@ -178,22 +275,17 @@ def branch_name(extension, version):
     return f"bot/register-{extension['slug']}-{version}"
 
 
-def open_pull_requests():
-    """The open Registry pull requests, with their head branches."""
-    pulls = json.loads(api(f"repos/{REGISTRY}/pulls?state=open&per_page=100"))
-    return {pull["head"]["ref"] for pull in pulls}
-
-
 def pull_title(extension, version, existing_file):
     if existing_file:
         return f"Register {extension['package']} {version} in the extension catalog"
     return f"List {extension['package']} in the extension catalog"
 
 
-def pull_body(extension, version, filename, existing_file):
-    tag = f"v{version}"
-    release = f"https://github.com/{extension['id']}/releases/tag/{tag}"
+def pull_body(extension, version, filename, existing_file, source, release):
     pypi = f"https://pypi.org/project/{extension['package']}/{version}/"
+    artifact = f"`{release['wheel']}`"
+    if release["sha256"]:
+        artifact += f" (sha256 `{release['sha256']}`)"
     if existing_file:
         change = (
             f"Adds `{version}` to the compatibility records of "
@@ -207,8 +299,9 @@ def pull_body(extension, version, filename, existing_file):
         )
     return (
         f"Draft generated from the published release of `{extension['package']}`.\n\n"
-        f"- Release: [{tag}]({release})\n"
-        f"- PyPI: [{version}]({pypi})\n"
+        f"- Release: [{source['tag']}]({source['url']})\n"
+        f"- Source commit: `{source['commit']}`\n"
+        f"- PyPI: [{version}]({pypi}) — {artifact}\n"
         f"- Repository: https://github.com/{extension['id']}\n\n"
         f"{change}\n\n"
         "The Registry compatibility CI tests the published wheel against the "
@@ -224,27 +317,15 @@ def pull_body(extension, version, filename, existing_file):
     )
 
 
-def ensure_branch(branch, sha):
-    """Create the branch, or reset a leftover one to the base commit."""
-    try:
-        api(f"repos/{REGISTRY}/git/ref/heads/{branch}")
-    except subprocess.CalledProcessError:
-        api(f"repos/{REGISTRY}/git/refs", method="POST", payload={
-            "ref": f"refs/heads/{branch}",
-            "sha": sha,
-        })
-        return
-    api(f"repos/{REGISTRY}/git/refs/heads/{branch}", method="PATCH", payload={
-        "sha": sha,
-        "force": True,
-    })
-
-
-def open_registration_pull_request(extension, version, entry, filename, existing_sha):
+def open_registration_pull_request(extension, version, entry, filename, existing_sha, source, release):
     """Create the branch, write the record and open the draft pull request."""
     branch = branch_name(extension, version)
-    base = json.loads(api(f"repos/{REGISTRY}/git/ref/heads/main"))
-    ensure_branch(branch, base["object"]["sha"])
+    if not branch_exists(branch):
+        base = json.loads(api(f"repos/{REGISTRY}/git/ref/heads/main"))
+        api(f"repos/{REGISTRY}/git/refs", method="POST", payload={
+            "ref": f"refs/heads/{branch}",
+            "sha": base["object"]["sha"],
+        })
     content = base64.b64encode(
         (json.dumps(entry, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     ).decode("ascii")
@@ -257,7 +338,7 @@ def open_registration_pull_request(extension, version, entry, filename, existing
         payload["sha"] = existing_sha
     api(f"repos/{REGISTRY}/contents/{CATALOG_DIRECTORY}/{filename}", method="PUT", payload=payload)
     title = pull_title(extension, version, existing_sha)
-    body = pull_body(extension, version, filename, existing_sha)
+    body = pull_body(extension, version, filename, existing_sha, source, release)
     pull = json.loads(api(f"repos/{REGISTRY}/pulls", method="POST", payload={
         "title": title,
         "body": body,
@@ -268,23 +349,33 @@ def open_registration_pull_request(extension, version, entry, filename, existing
     return pull["html_url"]
 
 
-def register(extension, version, dry_run=False):
+def register(extension, version, source, release, dry_run=False):
     """Register one published release, unless it is already handled."""
     filename = f"{extension['slug']}.json"
-    existing, sha = catalog_file(filename)
-    if existing and version in existing.get("compatibility", {}):
-        print(f"{extension['package']} {version} is already registered.")
+    pulls = open_pull_requests()
+    duplicate = already_registered(pulls, filename, version)
+    if duplicate:
+        print(
+            f"{extension['package']} {version} is already registered by pull request "
+            f"#{duplicate}; nothing to do."
+        )
         return None
     branch = branch_name(extension, version)
-    if branch in open_pull_requests():
-        print(f"{extension['package']} {version} already has an open pull request.")
+    on_branch = branch_exists(branch)
+    # Reuse the record on the branch, if it exists, so no earlier change is lost.
+    existing, sha = catalog_file(filename, ref=branch if on_branch else "main")
+    if existing and version in existing.get("compatibility", {}):
+        where = f"branch {branch}" if on_branch else "the Registry"
+        print(f"{extension['package']} {version} is already recorded on {where}.")
         return None
-    entry = build_entry(extension, version, existing)
+    entry = build_entry(extension, version, existing, source)
     if dry_run:
         print(f"{extension['package']} {version} -> {CATALOG_DIRECTORY}/{filename}")
         print(json.dumps(entry, ensure_ascii=False, indent=2))
         return None
-    url = open_registration_pull_request(extension, version, entry, filename, sha)
+    url = open_registration_pull_request(
+        extension, version, entry, filename, sha, source, release
+    )
     print(f"Opened {url}")
     return url
 
@@ -297,7 +388,7 @@ def discover(args):
             raise SystemExit(f"Unknown extension: {args.extension}")
         extensions = {args.extension: extensions[args.extension]}
     entries = catalog()
-    return [slug for slug, extension, version in candidates(extensions, entries)]
+    return [slug for slug, extension, version, source, release in candidates(extensions, entries)]
 
 
 def run(args):
@@ -310,8 +401,8 @@ def run(args):
             raise SystemExit(f"Unknown extension: {args.extension}")
         extensions = {args.extension: extensions[args.extension]}
     entries = catalog()
-    for slug, extension, version in candidates(extensions, entries):
-        register(extension, version, dry_run=args.dry_run)
+    for slug, extension, version, source, release in candidates(extensions, entries):
+        register(extension, version, source, release, dry_run=args.dry_run)
 
 
 def main():

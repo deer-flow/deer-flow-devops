@@ -13,8 +13,6 @@ on:
     secrets:
       PROVISIONING_APP_PRIVATE_KEY:
         required: true
-      PROVISIONING_APP_REPO_ACCESS_TOKEN:
-        required: true
   workflow_dispatch:
     inputs:
       extension:
@@ -39,48 +37,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Grant the provisioning App access to the Registry
-        env:
-          APP_INSTALLATION_ID: ${{ vars.PROVISIONING_APP_INSTALLATION_ID }}
-          APP_REPO_ACCESS_TOKEN: ${{ secrets.PROVISIONING_APP_REPO_ACCESS_TOKEN }}
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import re
-          from urllib.error import HTTPError
-          from urllib.request import Request, urlopen
-
-          installation = os.environ["APP_INSTALLATION_ID"]
-          token = os.environ["APP_REPO_ACCESS_TOKEN"]
-          if not re.fullmatch(r"[0-9]+", installation) or not token:
-              raise SystemExit(
-                  "Set PROVISIONING_APP_INSTALLATION_ID and PROVISIONING_APP_REPO_ACCESS_TOKEN "
-                  "in the provisioning environment."
-              )
-          api = "https://api.github.com"
-          headers = {
-              "Authorization": f"Bearer {token}",
-              "Accept": "application/vnd.github+json",
-              "X-GitHub-Api-Version": "2026-03-10",
-          }
-          with urlopen(Request(f"{api}/repos/deer-flow/deer-flow-registry", headers=headers), timeout=30) as response:
-              repo_id = json.load(response)["id"]
-          url = f"{api}/user/installations/{installation}/repositories/{repo_id}"
-          try:
-              with urlopen(Request(url, method="PUT", headers=headers), timeout=30) as response:
-                  if response.status != 204:
-                      raise SystemExit(f"Unexpected App authorization status: {response.status}")
-          except HTTPError as error:
-              if error.code != 304:
-                  raise SystemExit(f"App authorization failed: HTTP {error.code}") from None
-          PY
       - uses: actions/create-github-app-token@v2
         id: app-token
         with:
           app-id: ${{ vars.PROVISIONING_APP_ID }}
           private-key: ${{ secrets.PROVISIONING_APP_PRIVATE_KEY }}
           owner: deer-flow
+          repositories: deer-flow-registry
           permission-contents: write
           permission-pull-requests: write
       - uses: actions/checkout@v6
@@ -91,7 +54,7 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           if ! gh api repos/deer-flow/deer-flow-registry --jq .full_name; then
-            echo "::error::The provisioning app cannot reach deer-flow/deer-flow-registry."
+            echo "::error::The provisioning app cannot reach deer-flow/deer-flow-registry. An organization administrator has to install the app on that repository once, with Contents and Pull requests write access."
             exit 1
           fi
       - name: Register the published release
