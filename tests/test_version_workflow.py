@@ -88,17 +88,22 @@ class VersionHostPlanTest(unittest.TestCase):
 
 
 class VersionWorkflowTest(unittest.TestCase):
-    def test_publish_does_not_wait_on_full_host_integration(self):
+    def test_release_uses_trusted_fast_path_or_automatic_read_only_fallback(self):
         template = (ROOT / 'template/extension-release.yml').read_text()
-        self.assertNotIn('extension-reusable-', template)
-        self.assertNotIn('plan_release_hosts', template)
-        self.assertRegex(template, r'(?m)^  publish:\n    needs: \[build, sdist\]\n')
+        self.assertIn('extension-reusable-version-ci.yml@PINNED_DEVOPS_COMMIT', template)
+        self.assertIn('force_candidate: true', template)
+        self.assertIn('needs.prepare.outputs.reused', template)
+        self.assertIn('needs.fallback.result', template)
+        self.assertIn('!cancelled()', template)
         self.assertIn('Match tag to package version and name', template)
-        self.assertIn('Verify reviewed candidate evidence and reuse tested wheel', template)
-        self.assertNotIn('uv build --wheel', template)
-        self.assertIn('uv build --sdist', template)
-        self.assertIn('actions: read', template)
-        self.assertIn('name: verified-wheel', template)
+        self.assertIn('Require tag commit on main', template)
+        self.assertNotIn('uv build --sdist', template)
+        self.assertIn('name: release-assets-${{ github.run_attempt }}', template)
+        self.assertIn('needs: release-assets', template)
+        prefix, suffix = template.split('  publish:\n', 1)
+        self.assertNotIn('id-token: write', prefix)
+        self.assertIn('id-token: write', suffix)
+        self.assertNotIn('actions/checkout@', suffix)
 
     def test_all_seed_manifests_render_version_ci_with_pinned_ref(self):
         template = ROOT / 'template/extension-ci.yml'
@@ -116,12 +121,20 @@ class VersionWorkflowTest(unittest.TestCase):
                 self.assertIn(f'extension-reusable-version-ci.yml@{commit}', rendered)
                 self.assertIn("if: github.event_name == 'pull_request'", rendered)
                 self.assertIn('current-main:', rendered)
+                release = subprocess.check_output(['sed', '-e', f's/PINNED_DEVOPS_COMMIT/{commit}/g',
+                    '-e', f's#RELEASE_HOST_REF: v2.2.0#RELEASE_HOST_REF: {host_ref}#g',
+                    str(ROOT / 'template/extension-release.yml')], text=True)
+                self.assertIn(f'RELEASE_HOST_REF: {host_ref}', release)
+                self.assertIn('s#RELEASE_HOST_REF: v2.2.0#RELEASE_HOST_REF: $HOST_REF#g', script)
 
     def test_version_matrix_builds_once_and_skips_unchanged_version(self):
         workflow = (ROOT / '.github/workflows/extension-reusable-version-ci.yml').read_text()
         self.assertIn("if: steps.plan.outputs.changed == 'true'", workflow)
         self.assertIn("if: needs.candidate.outputs.changed == 'true'", workflow)
         self.assertEqual(workflow.count('uv build '), 1)
+        self.assertIn("uv build --out-dir ../dist", workflow)
+        self.assertIn("version-candidate-sdist-${{ github.run_attempt }}", workflow)
+        self.assertIn("github.event.before", workflow)
         self.assertIn('pull_request.base.sha', workflow)
         self.assertIn('fromJSON(needs.candidate.outputs.matrix)', workflow)
         self.assertNotIn('pull_request_target', workflow)

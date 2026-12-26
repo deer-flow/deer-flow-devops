@@ -19,23 +19,27 @@ HOST = "d"*40
 REPO = "deer-flow/deerflow-extension-demo"
 WHEEL = "deerflow_extension_demo-0.1.0-py3-none-any.whl"
 PAYLOAD = b"candidate wheel bytes"
+SDIST = "deerflow_extension_demo-0.1.0.tar.gz"
+SOURCE = b"candidate source distribution"
+SOURCE_DIGEST = hashlib.sha256(SOURCE).hexdigest()
 DIGEST = hashlib.sha256(PAYLOAD).hexdigest()
 RUN_ID = 123
 RUN_URL = f"https://github.com/{REPO}/actions/runs/{RUN_ID}"
 TARGETS = [{"label":"baseline","host_ref":HOST,"required":True},{"label":"current-main","host_ref":"e"*40,"required":False}]
 
 def fixture():
-    evidence = dict(schema_version=1,stage="release-candidate",source_repository=REPO,
+    evidence = dict(schema_version=2,stage="release-candidate",source_repository=REPO,
         source_sha=SHA,source_tree=TREE,devops_ref=PIN,version="0.1.0",wheel=WHEEL,
-        wheel_sha256=DIGEST,run_id=RUN_ID,run_attempt=2,event="pull_request",
+        wheel_sha256=DIGEST,sdist=SDIST,sdist_sha256=SOURCE_DIGEST,run_id=RUN_ID,run_attempt=2,event="push",
         baseline_ref="v2.2.0",required_stable_refs=[],required_targets=[TARGETS[0]])
-    run = dict(id=RUN_ID,run_attempt=2,event="pull_request",status="completed",conclusion="success",
+    run = dict(id=RUN_ID,run_attempt=2,event="push",status="completed",conclusion="success",
+        head_sha=SHA,head_branch="main",head_repository={"full_name":REPO},
         repository={"full_name":REPO},path=".github/workflows/ci.yml",
         referenced_workflows=[{"path":f"deer-flow/deer-flow-devops/.github/workflows/{name}@{PIN}","sha":PIN}
             for name in ("extension-reusable-version-ci.yml","extension-reusable-candidate-check.yml")])
     jobs=[{"name":"version-compatibility / version-policy","conclusion":"success",
            "steps":[{"name":"Seal reviewed release candidate evidence","conclusion":"success"}]},
-          {"name":"version-compatibility / compatibility (baseline, x, true) / Candidate wheel (baseline)",
+          {"name":"version-compatibility / compatibility (baseline, dddddddddddddddddddddddddddddddddddddddd, true) / Candidate wheel (baseline)",
            "conclusion":"success","steps":[{"name":"Run compatibility tests against the candidate wheel","conclusion":"success"},
                                            {"name":"Write successful candidate test receipt","conclusion":"success"}]}]
     return evidence,run,jobs
@@ -43,23 +47,24 @@ def fixture():
 class ReleaseCandidateTest(unittest.TestCase):
     def validate(self, ev, run, jobs, **overrides):
         kwargs=dict(repository=REPO,version="0.1.0",tree=TREE,devops_ref=PIN,
-                    source_tree=TREE,wheel=PAYLOAD,required_hosts={HOST})
+                    source_tree=TREE,wheel=PAYLOAD,sdist=SOURCE,required_hosts={HOST},
+                    baseline_ref="v2.2.0",required_stable_refs=[])
         kwargs.update(overrides)
         return gate.validate_candidate(ev,run,jobs,**kwargs)
 
-    def test_matching_tree_allows_squash_sha_difference_and_reuses_wheel(self):
+    def test_matching_trusted_main_tree_reuses_both_artifacts(self):
         ev,run,jobs=fixture()
-        self.assertEqual(self.validate(ev,run,jobs),WHEEL)
+        self.assertEqual(self.validate(ev,run,jobs),(WHEEL, SDIST))
 
     def test_reject_changed_source_tree_or_wheel(self):
         ev,run,jobs=fixture()
-        for overrides in ({"tree":"f"*40},{"source_tree":"f"*40},{"wheel":b"different"},{"required_hosts":{"e"*40}}):
+        for overrides in ({"tree":"f"*40},{"source_tree":"f"*40},{"wheel":b"different"},{"sdist":b"different"},{"required_hosts":{"e"*40}}):
             with self.subTest(overrides=overrides), self.assertRaises(ValueError):
                 self.validate(ev,run,jobs,**overrides)
 
     def test_reject_untrusted_wrong_attempt_or_failed_required_job(self):
         ev,run,jobs=fixture()
-        for key,value in [("path",".github/workflows/evil.yml"),("run_attempt",3),("conclusion","failure"),("referenced_workflows",[])]:
+        for key,value in [("event","pull_request"),("head_branch","feature"),("head_sha","f"*40),("head_repository",{"full_name":"fork/demo"}),("path",".github/workflows/evil.yml"),("run_attempt",3),("conclusion","failure"),("referenced_workflows",[])]:
             bad={**run,key:value}
             with self.subTest(key=key),self.assertRaises(ValueError):
                 self.validate(ev,bad,jobs)
@@ -93,6 +98,7 @@ class ReleaseCandidateTest(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root=Path(tmp); wheels=root/"wheels"; wheels.mkdir()
             (wheels/WHEEL).write_bytes(PAYLOAD)
+            sdists=root/"sdists";sdists.mkdir();(sdists/SDIST).write_bytes(SOURCE)
             receipts=root/"receipts"; receipts.mkdir()
             folder=receipts/"candidate-compatibility-baseline-2"; folder.mkdir()
             receipt=dict(schema_version=1,stage="candidate",source_repository=REPO,source_sha=SHA,
@@ -105,10 +111,11 @@ class ReleaseCandidateTest(unittest.TestCase):
                      GITHUB_RUN_ID=str(RUN_ID),GITHUB_EVENT_NAME="pull_request",GITHUB_REPOSITORY=REPO,
                      MATRIX=json.dumps({"include":TARGETS}))
             with patch.dict(os.environ,env,clear=True):
-                gate.seal(SimpleNamespace(wheels=wheels,receipts=receipts,output=output))
+                gate.seal(SimpleNamespace(wheels=wheels,sdists=sdists,receipts=receipts,output=output))
             evidence=json.loads(output.read_text())
             self.assertEqual(evidence["source_tree"],TREE)
             self.assertEqual(evidence["wheel_sha256"],DIGEST)
+            self.assertEqual(evidence["sdist_sha256"],SOURCE_DIGEST)
             self.assertEqual(evidence["required_targets"],[TARGETS[0]])
             self.assertEqual(evidence["run_attempt"],2)
 
@@ -116,7 +123,7 @@ class ReleaseCandidateTest(unittest.TestCase):
         ev,run,jobs=fixture()
         ev["event"]="workflow_dispatch";run["event"]="workflow_dispatch"
         run["head_sha"]=SHA;run["head_branch"]="main"
-        self.assertEqual(self.validate(ev,run,jobs),WHEEL)
+        self.assertEqual(self.validate(ev,run,jobs),(WHEEL, SDIST))
         run["head_branch"]="unreviewed-feature"
         with self.assertRaises(ValueError):self.validate(ev,run,jobs)
 
@@ -127,15 +134,16 @@ class ReleaseCandidateTest(unittest.TestCase):
             root=Path(tmp); ext=root/"extension";ext.mkdir()
             (ext/"pyproject.toml").write_text('[project]\nname="deerflow-extension-demo"\nversion="0.1.0"\n')
             out=root/"dist"
-            args=SimpleNamespace(extension=ext,tools=root,devops_ref=PIN,output=out)
+            args=SimpleNamespace(extension=ext,tools=root,devops_ref=PIN,output=out,host_ref="v2.2.0",required_stable_refs="")
             def github(path,**kw):
                 if "workflows/ci.yml/runs?" in path:
-                    return {"workflow_runs":[run] if "event=pull_request" in path else []}
+                    return {"workflow_runs":[run] if "event=push" in path else []}
                 if "/git/commits/" in path:return {"tree":{"sha":TREE}}
                 raise AssertionError(path)
             def artifact(repo,rid,name,expected_file,limit):
                 if name.startswith("candidate-release-evidence"):return json.dumps(ev).encode()
                 if name.startswith("version-candidate-wheel"):return PAYLOAD
+                if name.startswith("version-candidate-sdist"):return SOURCE
                 raise AssertionError(name)
             with patch.dict(os.environ,{"GITHUB_REPOSITORY":REPO}), \
                  patch.object(gate,"git",side_effect=[TREE,PIN]), \
@@ -145,3 +153,30 @@ class ReleaseCandidateTest(unittest.TestCase):
                  patch.object(gate,"pages",return_value=jobs):
                 gate.prepare(args)
             self.assertEqual((out/WHEEL).read_bytes(),PAYLOAD)
+            self.assertEqual((out/SDIST).read_bytes(),SOURCE)
+
+    def test_prepare_no_candidate_is_distinct_from_api_failure(self):
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp); ext=root/"extension";ext.mkdir()
+            (ext/"pyproject.toml").write_text('[project]\nname="deerflow-extension-demo"\nversion="0.1.0"\n')
+            args=SimpleNamespace(extension=ext,tools=root,devops_ref=PIN,output=root/"dist",host_ref="v2.2.0",required_stable_refs="")
+            with patch.dict(os.environ,{"GITHUB_REPOSITORY":REPO}), patch.object(gate,"git",side_effect=[TREE,PIN]), patch.object(gate,"github",return_value={"workflow_runs":[]}):
+                with self.assertRaises(gate.NoCandidate):gate.prepare(args)
+            with patch.dict(os.environ,{"GITHUB_REPOSITORY":REPO}), patch.object(gate,"git",side_effect=[TREE,PIN]), patch.object(gate,"github",side_effect=RuntimeError("API unavailable")):
+                with self.assertRaises(RuntimeError):gate.prepare(args)
+
+    def test_verify_bundle_rejects_extra_assets_and_wrong_identity(self):
+        ev, _, _ = fixture()
+        expected = {"source_repository": REPO, "source_sha": SHA, "version": "0.1.0",
+                    "event": "push", "run_id": RUN_ID, "run_attempt": 2, "devops_ref": PIN}
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / WHEEL).write_bytes(PAYLOAD)
+            (root / SDIST).write_bytes(SOURCE)
+            self.assertEqual(gate.verify_bundle(ev, root, expected), (WHEEL, SDIST))
+            with self.assertRaises(ValueError):gate.verify_bundle(ev, root, {**expected, "source_sha": "f"*40})
+            (root / SDIST).write_bytes(b"different")
+            with self.assertRaises(ValueError):gate.verify_bundle(ev, root, expected)
+            (root / SDIST).write_bytes(SOURCE)
+            (root / "unverified.txt").write_text("extra")
+            with self.assertRaises(ValueError):gate.verify_bundle(ev, root, expected)

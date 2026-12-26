@@ -16,7 +16,7 @@ on:
         type: string
         default: ''
       force_candidate:
-        description: Force verification of the current main tree for release evidence
+        description: Force verification of the reviewed main or tag tree for release evidence
         type: boolean
         default: false
       test_path:
@@ -69,7 +69,7 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE_REF: ${{ inputs.base_ref || github.event.pull_request.base.sha || github.sha }}
+          BASE_REF: ${{ inputs.base_ref || github.event.pull_request.base.sha || github.event.before || github.sha }}
           FORCE_CANDIDATE: ${{ inputs.force_candidate }}
           CANDIDATE_REF: ${{ inputs.source_ref || github.sha }}
           HOST_REF: ${{ inputs.host_ref }}
@@ -82,8 +82,19 @@ jobs:
           echo "source_tree=$(git -C extension rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
           force=()
           if [[ "$FORCE_CANDIDATE" == true ]]; then
-            test "$GITHUB_EVENT_NAME" = workflow_dispatch
-            test "$GITHUB_REF" = refs/heads/main
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]]; then
+              :
+            elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
+              test "$(git -C extension rev-parse HEAD)" = "$(git -C extension rev-parse "${GITHUB_SHA}^{commit}")"
+              git -C extension merge-base --is-ancestor HEAD origin/main
+            else
+              echo "Forced candidate verification requires main or a reviewed release tag." >&2
+              exit 1
+            fi
+            BASE_REF="$CANDIDATE_REF"
+            force+=(--force-candidate)
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main && "$BASE_REF" == 0000000000000000000000000000000000000000 ]]; then
+            BASE_REF="$CANDIDATE_REF"
             force+=(--force-candidate)
           fi
           python3 version-tools/scripts/plan_version_hosts.py \
@@ -93,19 +104,25 @@ jobs:
         if: steps.plan.outputs.changed == 'true'
         with:
           version: '0.11.1'
-      - name: Build candidate wheel once
+      - name: Build candidate sdist and wheel once
         if: steps.plan.outputs.changed == 'true'
         working-directory: extension
-        run: uv build --wheel --out-dir ../dist
+        run: uv build --out-dir ../dist # builds sdist, then builds the wheel from that sdist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.plan.outputs.changed == 'true'
         with:
           name: version-candidate-wheel-${{ github.run_attempt }}
           path: dist/*.whl
           if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.plan.outputs.changed == 'true'
+        with:
+          name: version-candidate-sdist-${{ github.run_attempt }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
       - name: Explain no version change
         if: steps.plan.outputs.changed == 'false'
-        run: echo 'No project.version change relative to the PR base; ordinary integration CI still runs.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'No project.version change relative to the event base; ordinary integration CI still runs.' >> "$GITHUB_STEP_SUMMARY"
 
   compatibility:
     needs: candidate
@@ -172,6 +189,11 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         if: needs.candidate.outputs.changed == 'true'
         with:
+          name: version-candidate-sdist-${{ github.run_attempt }}
+          path: candidate-sdist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.candidate.outputs.changed == 'true'
+        with:
           pattern: candidate-compatibility-*-${{ github.run_attempt }}
           path: candidate-receipts
       - name: Seal reviewed release candidate evidence
@@ -188,7 +210,7 @@ jobs:
         run: |
           test "$(git -C version-tools rev-parse HEAD)" = "$DEVOPS_REF"
           python3 version-tools/scripts/release_candidate.py seal \
-            --wheels candidate-wheel --receipts candidate-receipts --output release-candidate.json
+            --wheels candidate-wheel --sdists candidate-sdist --receipts candidate-receipts --output release-candidate.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: needs.candidate.outputs.changed == 'true'
         with:

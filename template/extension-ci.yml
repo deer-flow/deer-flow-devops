@@ -22,7 +22,7 @@ jobs:
     with:
       host_ref: v2.2.0
   version-compatibility:
-    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.verify_release_candidate)
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.verify_release_candidate)
     uses: deer-flow/deer-flow-devops/.github/workflows/extension-reusable-version-ci.yml@PINNED_DEVOPS_COMMIT
     with:
       host_ref: v2.2.0
