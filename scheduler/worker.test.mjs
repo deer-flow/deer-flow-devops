@@ -58,7 +58,7 @@ function fake(runs, {status=200, permission, dispatchResponse={workflow_run_id:4
 }
 test("dry run requests only read and never dispatches", async()=>{
   const {f,calls}=fake([old]);
-  const out=await worker.schedule(env,slot,f,clock);
+  const [out]=await worker.schedule(env,slot,f,clock);
   assert.equal(out.action,"would-dispatch");
   assert.deepEqual(calls.map(c=>c.method),["POST","GET","DELETE"]);
   assert.deepEqual(JSON.parse(calls[0].body),{repositories:["deer-flow-devops"],permissions:{actions:"read"}});
@@ -66,7 +66,7 @@ test("dry run requests only read and never dispatches", async()=>{
 });
 test("explicit enable can dispatch only the fixed main workflow and reports run ID",async()=>{
   const {f,calls}=fake([old]);
-  const out=await worker.schedule({...env,ENABLE_DISPATCH:"true"},slot,f,clock);
+  const [out]=await worker.schedule({...env,ENABLE_DISPATCH:"true"},slot,f,clock);
   assert.equal(out.action,"dispatched");
   assert.equal(out.runId,42);
   assert.deepEqual(calls.map(c=>c.method),["POST","GET","POST","DELETE"]);
@@ -77,7 +77,7 @@ test("explicit enable can dispatch only the fixed main workflow and reports run 
 test("enabled mode skips active and recently-triggered runs",async()=>{
   for(const runs of [[recent],[{...old,status:"in_progress"}]]) {
     const {f,calls}=fake(runs);
-    const out=await worker.schedule({...env,ENABLE_DISPATCH:"true"},slot,f,clock);
+    const [out]=await worker.schedule({...env,ENABLE_DISPATCH:"true"},slot,f,clock);
     assert.match(out.action,/already-triggered|in-flight/);
     assert.deepEqual(calls.map(c=>c.method),["POST","GET","DELETE"]);
   }
@@ -97,7 +97,80 @@ test("malformed enable setting aborts instead of dispatching",async()=>{
 });
 test("stale scheduled event does not query or dispatch",async()=>{
   const {f,calls}=fake([old]);
-  const out=await worker.schedule({...env,ENABLE_DISPATCH:"true"},slot,f,slot+600_000);
+  const [out]=await worker.schedule({...env,ENABLE_DISPATCH:"true"},slot,f,slot+600_000);
   assert.equal(out.action,"stale-event");
   assert.equal(calls.length,0);
+});
+
+const halfHour = Date.parse("2026-12-23T14:00:00Z");
+const twoTasks = ["poll-upstream-proposals.yml", "register-extensions.yml"];
+function multiFake(histories={}, failWorkflow=null) {
+  const calls=[];
+  const f=async(url,req)=>{
+    const method=req.method??"GET";
+    calls.push({url,method,body:req.body});
+    if(url.endsWith("/access_tokens")) return Response.json({token:"test",permissions:JSON.parse(req.body).permissions});
+    if(url.endsWith("/installation/token")) return new Response(null,{status:204});
+    const name=url.match(/workflows\/([^/]+)\//)?.[1];
+    assert.ok(twoTasks.includes(name));
+    if(url.includes("/runs?")) return Response.json({workflow_runs:histories[name]??[]},{status:name===failWorkflow?503:200});
+    if(url.endsWith("/dispatches")) return Response.json({workflow_run_id:twoTasks.indexOf(name)+1});
+    throw Error("unexpected request");
+  };
+  return {f,calls};
+}
+test("configuration drives the 10 and 30 minute schedules using one scoped token", async()=>{
+  const {f,calls}=multiFake();
+  const results=await worker.schedule({...env,ENABLE_DISPATCH:"true"},halfHour,f,halfHour+1000);
+  assert.deepEqual(results.map(r=>[r.workflow,r.action]),twoTasks.map(w=>[w,"dispatched"]));
+  assert.equal(calls.filter(c=>c.url.endsWith("/access_tokens")).length,1);
+  assert.equal(calls.filter(c=>c.url.endsWith("/installation/token")).length,1);
+  assert.deepEqual(calls.filter(c=>c.url.endsWith("/dispatches")).map(c=>JSON.parse(c.body)),[{ref:"main"},{ref:"main"}]);
+});
+test("registration is not queried on the intervening ten minute ticks",async()=>{
+  for(const minutes of [10,20,40,50]){
+    const time=halfHour+minutes*60_000;
+    const {f,calls}=multiFake();
+    const results=await worker.schedule(env,time,f,time+1000);
+    assert.deepEqual(results.map(r=>r.workflow),[twoTasks[0]]);
+    assert.ok(calls.every(c=>!c.url.includes(twoTasks[1])));
+  }
+});
+test("one active task does not block another task",async()=>{
+  const {f}=multiFake({[twoTasks[0]]:[{...old,status:"in_progress"}]});
+  const results=await worker.schedule({...env,ENABLE_DISPATCH:"true"},halfHour,f,halfHour+1000);
+  assert.deepEqual(results.map(r=>r.action),["in-flight","dispatched"]);
+});
+test("one failed task is reported, other task still executes, and token is revoked",async()=>{
+  const {f,calls}=multiFake({},twoTasks[0]);
+  const logged=[];
+  await assert.rejects(worker.schedule({...env,ENABLE_DISPATCH:"true"},halfHour,f,halfHour+1000,r=>logged.push(r)));
+  assert.deepEqual(logged.map(r=>r.action),["error","dispatched"]);
+  assert.ok(calls.some(c=>c.url.endsWith(twoTasks[1]+"/dispatches")));
+  assert.equal(calls.at(-1).method,"DELETE");
+});
+test("a stale 30 minute task never extends the ten minute event validity",async()=>{
+  const {f,calls}=multiFake();
+  const results=await worker.schedule(env,halfHour,f,halfHour+600_000);
+  assert.deepEqual(results.map(r=>r.action),["stale-event","stale-event"]);
+  assert.equal(calls.length,0);
+});
+test("invalid config fails closed before any dispatch",()=>{
+  for(const config of [[{workflow:"../evil.yml",intervalMinutes:10}],[{workflow:"a.yml",intervalMinutes:11}],[{workflow:"a.yml",intervalMinutes:10},{workflow:"a.yml",intervalMinutes:30}],[{workflow:"a.yml",intervalMinutes:10,ref:"evil"}],[]]){
+    assert.throws(()=>worker.validateTasks(config),/invalid|duplicate/i);
+  }
+  assert.deepEqual(worker.validateTasks([{workflow:"a.yml",intervalMinutes:10}]),[{workflow:"a.yml",intervalMinutes:10}]);
+});
+test("a due registration with a recent run is skipped independently",async()=>{
+  const {f,calls}=multiFake({[twoTasks[1]]:[{...old,created_at:new Date(halfHour+500).toISOString()}]});
+  const results=await worker.schedule({...env,ENABLE_DISPATCH:"true"},halfHour,f,halfHour+1000);
+  assert.deepEqual(results.map(r=>r.action),["dispatched","already-triggered"]);
+  assert.equal(calls.filter(c=>c.url.endsWith("/dispatches")).length,1);
+});
+test("both tasks are read-only in dry-run mode",async()=>{
+  const {f,calls}=multiFake();
+  const results=await worker.schedule(env,halfHour,f,halfHour+1000);
+  assert.deepEqual(results.map(r=>r.action),["would-dispatch","would-dispatch"]);
+  assert.deepEqual(JSON.parse(calls[0].body).permissions,{actions:"read"});
+  assert.equal(calls.filter(c=>c.url.endsWith("/dispatches")).length,0);
 });
