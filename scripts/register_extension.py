@@ -18,6 +18,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -31,6 +32,7 @@ CATALOG_URL = "https://deer-flow.github.io/deer-flow-registry/catalog.json"
 PYPI_URL = "https://pypi.org/pypi/{package}/json"
 PACKAGE_PREFIX = "deerflow-extension-"
 RELEASE = re.compile(r"v(\d+\.\d+\.\d+)")
+CATEGORIES = {"orchestration", "knowledge", "workspace", "governance", "examples", "other"}
 
 
 def api(endpoint, *, method="GET", payload=None):
@@ -146,7 +148,7 @@ def manifest_at(extension, ref, package):
     manifest = json.loads(base64.b64decode(record["content"]).decode("utf-8"))
     if not manifest.get("id") or not manifest.get("locales"):
         return None
-    return path
+    return {"path": path, "manifest": manifest}
 
 
 def catalog():
@@ -168,8 +170,10 @@ def candidates(extensions, entries):
             continue
         source = source_release(extension, version)
         if not source:
+            # Diagnostics must not reach the workflow output file.
             print(
-                f"{extension['package']} {version} has no published source release; skipping."
+                f"{extension['package']} {version} has no published source release; skipping.",
+                file=sys.stderr,
             )
             continue
         found.append((slug, extension, version, source, release))
@@ -215,27 +219,66 @@ def open_pull_requests():
 
 
 def pull_changes(pull):
-    """The files an open pull request changes."""
-    files = json.loads(api(
-        f"repos/{REGISTRY}/pulls/{pull['number']}/files?per_page=100"
-    ))
-    return {file["filename"] for file in files}
+    """The files an open pull request changes, across pages."""
+    names = set()
+    page = 1
+    while True:
+        files = json.loads(api(
+            f"repos/{REGISTRY}/pulls/{pull['number']}/files?per_page=100&page={page}"
+        ))
+        if not files:
+            break
+        names.update(file["filename"] for file in files)
+        if len(files) < 100:
+            break
+        page += 1
+    return names
 
 
-def already_registered(pulls, filename, version):
-    """Whether an open pull request already registers this version.
+def read_entry_at(repository, filename, ref):
+    """A catalog record read from a repository at a ref, or None."""
+    path = f"{CATALOG_DIRECTORY}/{filename}"
+    try:
+        record = json.loads(api(f"repos/{repository}/contents/{path}?ref={ref}"))
+    except subprocess.CalledProcessError:
+        # The token is scoped to the Registry, so a fork is read anonymously.
+        try:
+            record = api_json(f"repos/{repository}/contents/{path}?ref={ref}")
+        except urllib.error.HTTPError:
+            return None
+    if record.get("type") != "file":
+        return None
+    return json.loads(base64.b64decode(record["content"]).decode("utf-8"))
 
-    Manual submissions are considered as well, not only the branches this
-    script creates, so a release is never registered twice.
+
+def duplicate_registration(pulls, extension, filename, version):
+    """An open pull request that already registers this version.
+
+    Manual submissions and forks are considered as well, not only the
+    branches this script creates, so a release is never registered twice.
+    The record is read from the pull request's own head repository at its
+    exact head commit, because a branch name alone does not identify it.
     """
     target = f"{CATALOG_DIRECTORY}/{filename}"
     for pull in pulls:
         if target not in pull_changes(pull):
             continue
-        entry, _ = catalog_file(filename, ref=pull["head"]["ref"])
-        if entry and version in entry.get("compatibility", {}):
-            return pull["number"]
-    return None
+        head = pull.get("head") or {}
+        repository = (head.get("repo") or {}).get("full_name")
+        sha = head.get("sha")
+        if not repository or not sha:
+            return pull["number"], "unreadable"
+        entry = read_entry_at(repository, filename, sha)
+        if entry is None:
+            # A failed read is not proof that no duplicate exists.
+            return pull["number"], "unreadable"
+        if entry.get("id") != extension["id"]:
+            continue
+        if (entry.get("distribution") or {}).get("package") != extension["package"]:
+            continue
+        if version in entry.get("compatibility", {}):
+            return pull["number"], "registered"
+    return None, None
 
 
 def build_entry(extension, version, existing, source):
@@ -258,9 +301,13 @@ def build_entry(extension, version, existing, source):
                 "issue_url": f"https://github.com/{extension['id']}/issues",
             },
         }
-        path = manifest_at(extension, source["tag"], extension["package"])
+        path = manifest_at(extension, source["commit"], extension["package"])
         if path:
-            entry["documentation"] = {"manifest_path": path}
+            entry["documentation"] = {"manifest_path": path["path"]}
+            # The released manifest declares the category the extension belongs to.
+            category = path["manifest"].get("category")
+            if category in CATEGORIES:
+                entry["category"] = category
         else:
             release = fetch_json(PYPI_URL.format(package=extension["package"]))["info"]
             entry["name"] = extension["package"].removeprefix(PACKAGE_PREFIX).replace("-", " ").title()
@@ -353,12 +400,18 @@ def register(extension, version, source, release, dry_run=False):
     """Register one published release, unless it is already handled."""
     filename = f"{extension['slug']}.json"
     pulls = open_pull_requests()
-    duplicate = already_registered(pulls, filename, version)
+    duplicate, reason = duplicate_registration(pulls, extension, filename, version)
     if duplicate:
-        print(
-            f"{extension['package']} {version} is already registered by pull request "
-            f"#{duplicate}; nothing to do."
-        )
+        if reason == "registered":
+            print(
+                f"{extension['package']} {version} is already registered by pull request "
+                f"#{duplicate}; nothing to do."
+            )
+        else:
+            print(
+                f"{extension['package']} {version}: pull request #{duplicate} changes the "
+                "same record but could not be read; not opening a conflicting pull request."
+            )
         return None
     branch = branch_name(extension, version)
     on_branch = branch_exists(branch)
