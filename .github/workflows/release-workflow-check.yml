@@ -7,8 +7,14 @@ on:
       - 'template/extension-ci.yml'
       - 'template/extension-release.yml'
       - 'scripts/seed_extension.sh'
+      - 'template/extension-host-policy.toml'
+      - 'scripts/host_policy.py'
+      - 'scripts/candidate_dependencies.py'
       - 'scripts/plan_version_hosts.py'
+      - 'scripts/release_candidate.py'
+      - 'tests/test_release_candidate.py'
       - 'tests/test_version_workflow.py'
+      - '.github/workflows/extension-reusable-ci.yml'
       - '.github/workflows/extension-reusable-candidate-check.yml'
       - '.github/workflows/extension-reusable-version-ci.yml'
       - '.github/workflows/release-workflow-check.yml'
@@ -28,6 +34,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -B -m unittest discover -s tests -p test_version_workflow.py -v
+      - run: python3 -B -m unittest discover -s tests -p test_release_candidate.py -v
       - run: python3 -B -m unittest discover -s tests -p test_register_extension.py -v
       - run: bash -n scripts/seed_extension.sh
 
@@ -54,3 +61,36 @@ jobs:
       source_repository: deer-flow/deerflow-extension-report-sections
       source_ref: bd546de954e42483d0fb2f5ae414f0b5b56f6467
       base_ref: 8f946a454116206ccf07a95c36ff354b7cb00700
+
+  smoke-sealed-bundle:
+    name: Verify both sealed candidate assets (no publishing)
+    needs: smoke-version-pr
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: version-candidate-wheel-${{ github.run_attempt }}
+          path: dist/
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: version-candidate-sdist-${{ github.run_attempt }}
+          path: dist/
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: candidate-release-evidence-${{ github.run_attempt }}
+          path: evidence/
+      - name: Verify actual wheel and source distribution evidence
+        env:
+          DEVOPS_REF: ${{ github.sha }}
+        run: |
+          python3 scripts/release_candidate.py verify-bundle \
+            --evidence evidence/release-candidate.json --assets dist \
+            --repository deer-flow/deerflow-extension-report-sections \
+            --source-sha 8f946a454116206ccf07a95c36ff354b7cb00700 \
+            --version 0.1.1 --devops-ref "$DEVOPS_REF"

@@ -134,46 +134,141 @@ planning/build or required compatibility checks fail. Do not require dynamic
 matrix job names or informational checks. A latest stable host not explicitly supported and
 latest main are informational: failures are visible in each target job and
 summary but do not block a dev-only extension's version PR. Maintainers can
-declare additional required stable host tags via the space-separated
-`required_stable_refs` input. Do so only when committing to support that host;
+declare additional required stable host tags in the shared host policy below.
+Do so only when committing to support that host;
 a prior compatibility receipt is not a support policy.
 
-The candidate wheel is built once and the same artifact is installed on each
-locked host. Successful checks upload a `candidate-compatibility-<target>`
-receipt containing the candidate source SHA, version, host SHA/version/API,
-wheel checksum and CI run. A failed optional target does not produce a
-successful receipt. This is **PR-time candidate evidence**, not proof that a
-later published wheel is identical or compatible. Registry PRs separately
-validate the actual published artifact and govern Marketplace version updates.
+The candidate source distribution and wheel are built together by `uv build`
+(the wheel is built from the sdist). The same wheel is installed on each locked
+host. Successful checks upload an attempt-scoped `candidate-compatibility`
+receipt containing source SHA, version, host SHA/version/API, wheel checksum
+and CI run, plus the actual dependency version delta between the locked
+host installation and the environment after installing the wheel (including
+new, changed, and removed packages). It records what was tested, not a guarantee
+that a future install resolves the same versions. Failed optional targets do
+not produce successful receipts. This
+is **candidate evidence**, not independent evidence for Registry admission.
 
-The release workflow remains responsible for verifying the tag matches the
-package name/version on main, building distributions, and publishing to PyPI
-and GitHub Releases. No full host matrix is added to tag-time publication.
+### Verify and publish the reviewed candidate
+
+PR runs provide early compatibility feedback but their artifacts are **never**
+promoted to PyPI, even if their tree matches the merged commit. A version-change
+push to main also produces the two candidate artifacts and the sealed evidence.
+A maintainer can pre-verify main via `verify_release_candidate=true`, but this
+is optional. A refresh runs the version candidate matrix alone; the
+standalone baseline and current-main jobs are skipped in that manual refresh.
+Ordinary manual and scheduled checks still run the standalone main check.
+An advisory candidate failure must not invalidate a successful required
+candidate. The candidate builds and tests use read-only permissions.
+
+The required candidate policy seals an attempt-scoped `candidate-release-evidence`
+artifact after verifying every required receipt for the exact wheel. It records
+both SHA-256 digests, source repository, commit and Git tree, version, pinned
+DevOps workflow revision, explicit required host policy, the corresponding
+Registry `required_hosts` claims, required-host dependency deltas and run attempt. The
+sdist is the input to the tested wheel build, not itself a separately installed
+integration target.
+
+**Normal release:** a maintainer still pushes the version tag on main. The tag
+workflow first checks ancestry and package/version identity. It searches only
+successful, same-repository main push/manual Extension CI runs, verifies their
+actual GitHub run/job metadata, pinned workflow identity, actual commit/tree,
+required host policy from the trusted tag caller (not from candidate metadata),
+and both distribution hashes. If valid, the exact pair is promoted unchanged.
+If no trustworthy pair is available (including missing/expired artifacts,
+changed tree or host policy), the tag automatically invokes the same candidate
+build and required compatibility matrix on the reviewed tagged commit, with
+read-only permissions. For example, tagging immediately after merging may use
+this fallback because the main check is not yet complete. A real preflight or
+test failure blocks the release; unexpected preflight API errors fail closed.
+A moving `main` baseline is an explicit policy choice: it nearly always
+requires a fresh candidate if upstream advances between checks. A fixed
+development commit is preferable for dev-only extensions when they do not
+promise support for every main commit.
+
+A separate job checks the sealed fallback evidence against the tag and attempt,
+then uploads only the verified wheel and sdist. The isolated PyPI Trusted
+Publishing job downloads these assets and uses OIDC (and publisher attestations)
+without checking out or executing extension code. GitHub Release uses the same
+artifact, without rebuilding it. If the full candidate attempt fails, rerun the
+whole workflow to keep all evidence together, rather than mixing attempts.
+If PyPI succeeded but the GitHub Release failed, recover only the GitHub Release
+from the verified assets; do not republish the same version.
+
+Previously seeded repositories keep their original workflow until a reviewed
+migration adopts the new pinned DevOps revision. Protect main, release tags,
+and the publishing workflow itself; the release job trusts the reviewed
+source and the trusted publisher configuration. Registry independently
+verifies the actual PyPI wheel and retains human admission review. No registry
+admission checks are removed by this change.
+
+#### One reviewed host declaration
+
+New seed imports include `.github/deerflow-compatibility.toml`, and a migration
+adds the same file to existing repositories. For example:
+
+```toml
+host_ref = "v2.2.0"
+required_stable_refs = []
+```
+
+For a dev-only extension, use the full verified upstream commit SHA as
+`host_ref` rather than a short SHA or moving branch. Update the pin as part of
+a reviewed version PR; `main` remains an advisory early-warning check, unless
+the baseline is explicitly set to `main`. The ordinary baseline CI, version
+candidate and tag-time release lookup/fallback all read this single file from
+the exact source tree under review. Missing or invalid policies fail rather
+than silently using an old host. The reusable workflow still accepts explicit
+inputs for existing pinned callers and controlled CI exercises.
+
+The sealed candidate evidence derives Registry claims mechanically:
+`v2.2.0` → `2.2.0`, full SHA → `dev:<sha>`, explicit `main` →
+`current-main`, plus additional required stable refs. This is a support
+declaration, not published-wheel compatibility evidence. Once Registry #26's
+schema is merged, the registration automation should copy these claims from
+the **exact released source tree**, not main or candidate receipts, into the
+version-specific Registry record. Until then the record remains independently
+reviewed; no unsupported field is written to the live Registry.
 
 #### Migrating an existing extension
 
-Previously generated callers use an immutable DevOps commit. The new jobs
-require a reviewed PR in each existing extension repo; merging DevOps alone
-does not change those callers. Extend the existing `.github/workflows/ci.yml`
-job list (preserving its extension-specific service/browser checks):
+Previously generated callers use an immutable DevOps commit. Adopt the
+reviewed host-policy file and the new CI/release templates together in one
+reviewed PR, retaining any extension-specific service/browser checks,
+packaging and publishing requirements. Use the same full DevOps commit for
+workflow calls and the trusted tools checkout. Preserve normal baseline
+testing and scheduled current-main monitoring. Candidate results provide
+feedback before merging; after publication the Registry independently
+checks the published wheel and retains human admission.
 
-```yaml
-  version-compatibility:
-    if: github.event_name == 'pull_request'
-    uses: deer-flow/deer-flow-devops/.github/workflows/extension-reusable-version-ci.yml@<reviewed-devops-commit>
-    with:
-      host_ref: <existing-reviewed-host-ref>
-      devops_ref: <reviewed-devops-commit>
-      # required_stable_refs: 'v2.2.0 v2.3.0' # only explicitly supported stable tags
-```
+### Optional extension-specific release check
 
-Use the same full reviewed DevOps commit for the workflow and planner checkout.
-Once the new PR check is in place and verified, adapt the existing release
-workflow to the lightweight template, preserving any extension-specific
-packaging/publishing requirements. Do not remove the ordinary compatibility
-job or scheduled main check. Candidate results are useful before merging a
-version PR; after publishing, the Registry record for the exact version is
-opened automatically, as described next.
+Most extensions need only the standard installed-wheel pytest check. An extension
+that needs a specialist check may declare `release_check = true` in its reviewed
+`.github/deerflow-compatibility.toml` and provide the regular, non-symlink file
+`.github/scripts/release-check.sh`. A declared but missing script fails closed;
+absence of the declaration preserves the default path.
+
+The runner executes the script with Bash in the host backend directory after
+installing the wheel. It provides `DEERFLOW_HOST_DIR`,
+`DEERFLOW_EXTENSION_SOURCE`, `DEERFLOW_WHEEL`, `DEERFLOW_PYTHON`, and
+`DEERFLOW_HOST_SHA`; use the supplied Python executable to test the installed
+wheel, not the source package. Keep the host backend as the working directory
+when invoking `"$DEERFLOW_PYTHON" -m pytest`: changing to
+`DEERFLOW_EXTENSION_SOURCE` can cause Python to import the checkout instead of
+the installed wheel. The `uv` executable is available on `PATH` in ordinary CI
+and candidate verification (including tag fallback), so specialist checks can
+use it to prepare additional isolated environments. The extension owns
+specialist setup and tests (e.g. Chromium). The check must exit nonzero on
+failure. It runs in the read-only verification job, not in the publishing job.
+
+Ordinary PR/main CI gives early feedback. The candidate matrix runs the same
+gate on the actual candidate wheel on each host: required failures prevent a
+sealed candidate and advisory failures remain visible without a successful
+receipt. The required receipts and seal bind the gate outcome to the exact
+source tree, wheel digest and host. Tag reuse verifies the recorded gate and
+the successful workflow step; otherwise the same gate runs during tag
+fallback. No special check runs in the credentialed PyPI publisher.
 
 ## Register published releases
 

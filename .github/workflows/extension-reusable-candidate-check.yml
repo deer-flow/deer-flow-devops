@@ -7,10 +7,18 @@ on:
         description: Exact DeerFlow commit resolved by the candidate plan
         type: string
         required: true
+      devops_ref:
+        description: Immutable DevOps revision supplying the dependency evidence tool
+        type: string
+        required: true
       required:
         description: Whether this compatibility target gates the version PR
         type: boolean
         required: true
+      release_check:
+        description: Whether the reviewed source opts in to the release check
+        type: boolean
+        default: false
       label:
         description: Unique candidate matrix target name
         type: string
@@ -60,6 +68,13 @@ jobs:
           ref: ${{ inputs.source_ref || github.sha }}
           path: extension
           persist-credentials: false
+      - name: Check out pinned evidence tools
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: deer-flow/deer-flow-devops
+          ref: ${{ inputs.devops_ref }}
+          path: version-tools
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ inputs.artifact_name }}
@@ -101,13 +116,18 @@ jobs:
           PY
       - name: Install the exact wheel with the host API and harness constrained
         working-directory: host/backend
+        env:
+          DEVOPS_REF: ${{ inputs.devops_ref }}
         run: |
+          test "$(git -C ../../version-tools rev-parse HEAD)" = "$DEVOPS_REF"
+          .venv/bin/python ../../version-tools/scripts/candidate_dependencies.py --output "$RUNNER_TEMP/host-before.json"
           .venv/bin/python - <<'PY' > "$RUNNER_TEMP/host-constraints.txt"
           from importlib.metadata import version
           for package in ('deerflow-harness', 'deerflow-extension-api'):
               print(f'{package}=={version(package)}')
           PY
           uv pip install --python .venv/bin/python --constraint "$RUNNER_TEMP/host-constraints.txt" ../../dist/*.whl
+          .venv/bin/python ../../version-tools/scripts/candidate_dependencies.py --before "$RUNNER_TEMP/host-before.json" --output "$RUNNER_TEMP/host-delta.json"
       - name: Smoke test installed report-sections wheel through host loader
         if: (inputs.source_repository || github.repository) == 'deer-flow/deerflow-extension-report-sections'
         working-directory: host/backend
@@ -160,10 +180,17 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/host/backend
           EXTENSION_TEST_PATH: ${{ inputs.test_path }}
         run: ../host/backend/.venv/bin/python -m pytest -q "./$EXTENSION_TEST_PATH"
+      - name: Run declared release check
+        if: inputs.release_check
+        run: |
+          python3 version-tools/scripts/host_policy.py extension/.github/deerflow-compatibility.toml \
+            --run-release-check --host host --wheel dist/*.whl --python host/backend/.venv/bin/python \
+            --host-sha "$(git -C host rev-parse HEAD)"
       - name: Write successful candidate test receipt
         env:
           HOST_REF: ${{ inputs.host_ref }}
           REQUIRED: ${{ inputs.required }}
+          RELEASE_CHECK: ${{ inputs.release_check }}
           SOURCE_REF: ${{ inputs.source_ref || github.sha }}
           CANDIDATE_VERSION: ${{ inputs.candidate_version }}
           SOURCE_REPOSITORY: ${{ inputs.source_repository || github.repository }}
@@ -186,8 +213,10 @@ jobs:
               'host_version': host_version,
               'host_ref': host_sha,
               'extension_api': version('deerflow-extension-api'),
+              'dependency_delta': json.loads((Path(os.environ['RUNNER_TEMP']) / 'host-delta.json').read_text()),
               'required': os.environ['REQUIRED'] == 'true',
               'status': 'passed',
+              'release_check': 'passed' if os.environ['RELEASE_CHECK'] == 'true' else 'not_configured',
               'wheel': wheel.name,
               'wheel_sha256': hashlib.sha256(wheel.read_bytes()).hexdigest(),
               'source_repository': os.environ['SOURCE_REPOSITORY'],
@@ -202,7 +231,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: candidate-compatibility-${{ inputs.label }}
+          name: candidate-compatibility-${{ inputs.label }}-${{ github.run_attempt }}
           path: compatibility.json
           if-no-files-found: error
       - name: Report failed compatibility target
