@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SHA = re.compile(r"[0-9a-f]{40}")
 HOST = re.compile(r"(?:[0-9a-f]{40}|v\d+\.\d+\.\d+|main)")
 REPO = re.compile(r"deerflow-extension-[a-z0-9]+(?:-[a-z0-9]+)*")
-FIELDS = {"repository", "base_sha", "host_ref", "ci_blob", "release_blob", "hook", "maintainer"}
+FIELDS = {"repository", "base_sha", "host_ref", "ci_blob", "release_blob", "hook", "maintainer", "review_notes"}
 
 
 def git(repo, *args):
@@ -39,7 +39,7 @@ def load_config(path):
         raise ValueError("No migration targets")
     seen = set()
     for entry in targets:
-        if not (FIELDS - {"hook", "maintainer"} <= set(entry) <= FIELDS):
+        if not (FIELDS - {"hook", "maintainer", "review_notes"} <= set(entry) <= FIELDS):
             raise ValueError("Unexpected migration target fields")
         name = entry["repository"]
         if not REPO.fullmatch(name) or name in seen:
@@ -51,6 +51,9 @@ def load_config(path):
             raise ValueError("Invalid reviewed host ref")
         if "maintainer" in entry and not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?", entry["maintainer"]):
             raise ValueError("Invalid maintainer login")
+        if "review_notes" in entry and (not isinstance(entry["review_notes"], str)
+                                      or not 1 <= len(entry["review_notes"].strip()) <= 2000):
+            raise ValueError("review_notes must be non-empty text of at most 2000 characters")
         if "hook" in entry and not re.fullmatch(r"hooks/[a-z0-9-]+[.]sh", entry["hook"]):
             raise ValueError("Hook must be a reviewed local file under hooks/")
     return config
@@ -101,6 +104,27 @@ def show_diff(root, plan):
         old = path.read_text().splitlines(True) if path.exists() else []
         print("".join(difflib.unified_diff(old, new.decode().splitlines(True),
                     fromfile="a/" + str(path.relative_to(root)), tofile="b/" + str(path.relative_to(root)))), end="")
+
+
+def render_pr_body(entry, pin):
+    """Generate one generic review checklist, plus reviewed extension-specific notes."""
+    body = (
+        f"Pilot migration to [DevOps #66](https://github.com/deer-flow/deer-flow-devops/pull/66), pinned to `{pin}`.\n\n"
+        f"Preserves the existing required host baseline `{entry['host_ref']}`, scheduled main monitoring and PyPI release environment. "
+        "No version bump, tag or publication. A normal future release will exercise candidate reuse/fallback "
+        "and independent Registry admission.\n\n"
+        "## Maintainer review checklist\n\n"
+        "- [ ] Confirm the host policy and any extension-specific release check.\n"
+        "- [ ] Verify the existing required check, scheduled monitoring and release environment remain valid.\n"
+        "- [ ] Review README and other extension documentation for obsolete workflow or job names; update any affected instructions in this PR.\n"
+        "- [ ] Confirm the required CI passes before merging.\n\n"
+        "After merging, track the next normal release’s candidate and Registry admission evidence.\n\n"
+    )
+    if "review_notes" in entry:
+        body += "## Extension-specific review notes\n\n" + entry["review_notes"].strip() + "\n\n"
+    if "maintainer" in entry:
+        body += f"@{entry['maintainer']}, could you review this draft migration and the extension-specific check?\n\n"
+    return body + "AI assistance: ChatGPT helped generate this migration; maintainer review is requested before merging."
 
 
 def migrate(config_path, publish=False, names=(), actor=None):
@@ -159,22 +183,7 @@ def migrate(config_path, publish=False, names=(), actor=None):
             subprocess.run(["git", "-C", str(root), "commit", "-m", "Adopt verified release candidate workflow"], check=True)
             subprocess.run(["git", "-C", str(root), "-c", "credential.helper=", "-c",
                             "credential.helper=!gh auth git-credential", "push", "-u", "origin", branch], check=True)
-            body = (
-                f"Pilot migration to [DevOps #66](https://github.com/deer-flow/deer-flow-devops/pull/66), pinned to `{pin}`.\n\n"
-                f"Preserves the existing required host baseline `{entry['host_ref']}`, scheduled main monitoring and PyPI release environment. "
-                "No version bump, tag or publication. Please review the host policy and extension-specific check; "
-                "validate the required CI before merging. A normal future release will exercise candidate reuse/fallback "
-                "and independent Registry admission.\n\n"
-            )
-            if name.endswith("notebook-preview"):
-                body += ("The proposed hook exercises the current installed-wheel browser test, not the future Replay implementation. "
-                         "Please adapt it to the live viewer/Replay tests when that implementation is ready.\n\n")
-            elif name.endswith("opendockit"):
-                body += ("The proposed hook is adapted from the maintainer's "
-                         "[no-publish host-dependencies pilot](https://github.com/deer-flow/deer-flow-devops/pull/66#issuecomment-8092430398).\n\n")
-            if "maintainer" in entry:
-                body += f"@{entry['maintainer']}, could you review this draft migration and the extension-specific check?\n\n"
-            body += "AI assistance: ChatGPT helped generate this migration; maintainer review is requested before merging."
+            body = render_pr_body(entry, pin)
             url = gh("pr", "create", "--draft", "-R", repo, "--base", "main", "--head", branch,
                      "--title", "Adopt verified release candidate workflow", "--body", body)
             results.append(url)

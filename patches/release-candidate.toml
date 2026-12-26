@@ -9,6 +9,7 @@ ci_blob = "de5f7632b731ab4bb1d8c70af52dd092ccab2c69"
 release_blob = "d129fa37e140201834e350d779b60fecf17aa893"
 hook = "hooks/notebook-preview.sh"
 maintainer = "jabrailkhalil"
+review_notes = "The proposed hook exercises the current installed-wheel browser test, not the future Replay implementation. Please adapt it to the live viewer/Replay tests when that implementation is ready."
 
 [[targets]]
 repository = "deerflow-extension-opendockit"
@@ -18,3 +19,4 @@ ci_blob = "46ee94dc47be21b8fddd79c7f2b94462be6c54c2"
 release_blob = "8185db85d319bc4618cd2f04c86d9ded324b1066"
 hook = "hooks/opendockit.sh"
 maintainer = "hyeonsang010716"
+review_notes = "The proposed hook is adapted from the maintainer's [no-publish host-dependencies pilot](https://github.com/deer-flow/deer-flow-devops/pull/66#issuecomment-8092430398). Confirm the README describes the release check rather than the former standalone job."

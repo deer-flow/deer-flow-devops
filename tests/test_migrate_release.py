@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from patches.migrate_release import changes, apply, blob_sha, load_config
+from patches.migrate_release import changes, apply, blob_sha, load_config, render_pr_body
 
 
 class MigrationTest(unittest.TestCase):
@@ -59,6 +59,28 @@ class MigrationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             load_config(config)
         config.write_text(text + entry.replace("deerflow-extension-example", "other/repo"))
+        with self.assertRaises(ValueError):
+            load_config(config)
+
+    def test_generic_pr_checklist_and_configured_review_notes(self):
+        body = render_pr_body(self.entry, self.pin)
+        self.assertIn("README", body)
+        self.assertIn("required check", body)
+        self.assertNotIn("Notebook Preview", body)
+        self.assertNotIn("OpenDocKit", body)
+        custom = render_pr_body({**self.entry, "maintainer": "alice",
+                                 "review_notes": "Verify the installed image renderer."}, self.pin)
+        self.assertIn("Verify the installed image renderer.", custom)
+        self.assertIn("@alice", custom)
+        self.assertIn(self.entry["host_ref"], custom)
+
+    def test_config_accepts_review_notes_and_rejects_invalid_values(self):
+        config = self.root / "migration.toml"
+        text = 'devops_ref = "' + self.pin + '"\n'
+        entry = '\n[[targets]]\n' + '\n'.join(f'{k} = "{v}"' for k, v in self.entry.items()) + '\n'
+        config.write_text(text + entry + 'review_notes = "Check the README."\n')
+        self.assertEqual(load_config(config)["targets"][0]["review_notes"], "Check the README.")
+        config.write_text(text + entry + 'review_notes = 42\n')
         with self.assertRaises(ValueError):
             load_config(config)
 
