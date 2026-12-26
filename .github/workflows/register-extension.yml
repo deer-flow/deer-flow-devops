@@ -13,8 +13,6 @@ on:
     secrets:
       PROVISIONING_APP_PRIVATE_KEY:
         required: true
-      PROVISIONING_APP_REPO_ACCESS_TOKEN:
-        required: true
   workflow_dispatch:
     inputs:
       extension:
