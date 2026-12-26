@@ -14,6 +14,7 @@ on:
       - 'scripts/release_candidate.py'
       - 'tests/test_release_candidate.py'
       - 'tests/test_version_workflow.py'
+      - '.github/workflows/extension-reusable-ci.yml'
       - '.github/workflows/extension-reusable-candidate-check.yml'
       - '.github/workflows/extension-reusable-version-ci.yml'
       - '.github/workflows/release-workflow-check.yml'

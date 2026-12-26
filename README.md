@@ -241,6 +241,30 @@ testing and scheduled current-main monitoring. Candidate results provide
 feedback before merging; after publication the Registry independently
 checks the published wheel and retains human admission.
 
+### Optional extension-specific release check
+
+Most extensions need only the standard installed-wheel pytest check. An extension
+that needs a specialist check may declare `release_check = true` in its reviewed
+`.github/deerflow-compatibility.toml` and provide the regular, non-symlink file
+`.github/scripts/release-check.sh`. A declared but missing script fails closed;
+absence of the declaration preserves the default path.
+
+The runner executes the script with Bash in the host backend directory after
+installing the wheel. It provides `DEERFLOW_HOST_DIR`,
+`DEERFLOW_EXTENSION_SOURCE`, `DEERFLOW_WHEEL`, `DEERFLOW_PYTHON`, and
+`DEERFLOW_HOST_SHA`; use the supplied Python executable to test the installed
+wheel, not the source package. The extension owns specialist setup and tests
+(e.g. Chromium). The check must exit nonzero on failure. It runs in the
+read-only verification job, not in the publishing job.
+
+Ordinary PR/main CI gives early feedback. The candidate matrix runs the same
+gate on the actual candidate wheel on each host: required failures prevent a
+sealed candidate and advisory failures remain visible without a successful
+receipt. The required receipts and seal bind the gate outcome to the exact
+source tree, wheel digest and host. Tag reuse verifies the recorded gate and
+the successful workflow step; otherwise the same gate runs during tag
+fallback. No special check runs in the credentialed PyPI publisher.
+
 ## Register published releases
 
 `Register published extensions` runs at minute 41 of each hour and opens a

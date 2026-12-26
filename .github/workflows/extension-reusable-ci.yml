@@ -7,6 +7,14 @@ on:
         description: DeerFlow ref to validate against
         required: true
         type: string
+      release_check:
+        description: Run the optional declared extension release check in ordinary CI
+        type: boolean
+        default: false
+      devops_ref:
+        description: Immutable DevOps revision supplying the release check runner
+        type: string
+        default: ''
       test_path:
         description: Pytest target relative to the extension checkout
         required: false
@@ -74,3 +82,20 @@ jobs:
         env:
           EXTENSION_TEST_PATH: ${{ inputs.test_path }}
         run: uv run --project ../host/backend --no-sync python -m pytest -q "./$EXTENSION_TEST_PATH"
+      - name: Check out pinned release-check runner
+        if: inputs.release_check
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: deer-flow/deer-flow-devops
+          ref: ${{ inputs.devops_ref }}
+          path: version-tools
+          persist-credentials: false
+      - name: Run declared release check
+        if: inputs.release_check
+        env:
+          DEVOPS_REF: ${{ inputs.devops_ref }}
+        run: |
+          test "$(git -C version-tools rev-parse HEAD)" = "$DEVOPS_REF"
+          host/backend/.venv/bin/python version-tools/scripts/host_policy.py extension/.github/deerflow-compatibility.toml \
+            --run-release-check --host host --wheel host/dist/*.whl --python host/backend/.venv/bin/python \
+            --host-sha "$(git -C host rev-parse HEAD)"

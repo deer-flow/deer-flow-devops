@@ -2,3 +2,4 @@
 # Prefer an exact stable tag or full upstream development commit.
 host_ref = "v2.2.0"
 required_stable_refs = []
+# Optional: release_check = true requires .github/scripts/release-check.sh.

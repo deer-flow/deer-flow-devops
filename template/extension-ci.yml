@@ -22,6 +22,7 @@ jobs:
     outputs:
       host_ref: ${{ steps.policy.outputs.host_ref }}
       required_stable_refs: ${{ steps.policy.outputs.required_stable_refs }}
+      release_check: ${{ steps.policy.outputs.release_check }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -54,6 +55,8 @@ jobs:
     uses: deer-flow/deer-flow-devops/.github/workflows/extension-reusable-ci.yml@PINNED_DEVOPS_COMMIT
     with:
       host_ref: ${{ needs.host-policy.outputs.host_ref }}
+      release_check: ${{ needs.host-policy.outputs.release_check == 'true' }}
+      devops_ref: PINNED_DEVOPS_COMMIT
   version-compatibility:
     needs: host-policy
     if: >-
@@ -64,10 +67,14 @@ jobs:
     with:
       host_ref: ${{ needs.host-policy.outputs.host_ref }}
       required_stable_refs: ${{ needs.host-policy.outputs.required_stable_refs }}
+      release_check: ${{ needs.host-policy.outputs.release_check == 'true' }}
       devops_ref: PINNED_DEVOPS_COMMIT
       force_candidate: ${{ github.event_name == 'workflow_dispatch' && inputs.verify_release_candidate }}
   current-main:
+    needs: host-policy
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.verify_release_candidate)
     uses: deer-flow/deer-flow-devops/.github/workflows/extension-reusable-ci.yml@PINNED_DEVOPS_COMMIT
     with:
       host_ref: main
+      release_check: ${{ needs.host-policy.outputs.release_check == 'true' }}
+      devops_ref: PINNED_DEVOPS_COMMIT

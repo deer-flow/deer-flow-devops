@@ -23,6 +23,7 @@ jobs:
       version: ${{ steps.tag.outputs.version }}
       host_ref: ${{ steps.policy.outputs.host_ref }}
       required_stable_refs: ${{ steps.policy.outputs.required_stable_refs }}
+      release_check: ${{ steps.policy.outputs.release_check }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -70,12 +71,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_HOST_REF: ${{ steps.policy.outputs.host_ref }}
           RELEASE_REQUIRED_STABLE_REFS: ${{ steps.policy.outputs.required_stable_refs }}
+          RELEASE_CHECK: ${{ steps.policy.outputs.release_check }}
         run: |
           rc=0
           python3 version-tools/scripts/release_candidate.py prepare \
             --extension extension --tools version-tools --devops-ref PINNED_DEVOPS_COMMIT \
             --host-ref "$RELEASE_HOST_REF" --required-stable-refs "$RELEASE_REQUIRED_STABLE_REFS" \
-            --output dist || rc=$?
+            --release-check "$RELEASE_CHECK" --output dist || rc=$?
           case "$rc" in
             0) echo 'reused=true' >> "$GITHUB_OUTPUT" ;;
             3) echo 'reused=false' >> "$GITHUB_OUTPUT" ;;
@@ -97,6 +99,7 @@ jobs:
     with:
       host_ref: ${{ needs.prepare.outputs.host_ref }}
       required_stable_refs: ${{ needs.prepare.outputs.required_stable_refs }}
+      release_check: ${{ needs.prepare.outputs.release_check == 'true' }}
       devops_ref: PINNED_DEVOPS_COMMIT
       force_candidate: true
       source_ref: ${{ needs.prepare.outputs.tag_sha }}
@@ -145,11 +148,12 @@ jobs:
         env:
           SOURCE_SHA: ${{ needs.prepare.outputs.tag_sha }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_CHECK: ${{ needs.prepare.outputs.release_check }}
         run: |
           python3 version-tools/scripts/release_candidate.py verify-bundle \
             --evidence evidence/release-candidate.json --assets dist \
             --repository "$GITHUB_REPOSITORY" --source-sha "$SOURCE_SHA" \
-            --version "$VERSION" --devops-ref PINNED_DEVOPS_COMMIT
+            --version "$VERSION" --devops-ref PINNED_DEVOPS_COMMIT --release-check "$RELEASE_CHECK"
       - name: Require exactly one wheel and sdist
         shell: python
         run: |

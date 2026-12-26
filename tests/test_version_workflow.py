@@ -265,3 +265,68 @@ class SharedReleasePolicyTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('host_ref must be', result.stderr)
         self.assertNotIn('changed=false', result.stdout)
+
+class CustomReleaseCheckTest(unittest.TestCase):
+    def test_opt_in_validates_fixed_non_symlink_script(self):
+        from scripts.host_policy import read_policy
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / '.github'
+            root.mkdir()
+            config = root / 'deerflow-compatibility.toml'
+            base = 'host_ref = "v2.2.0"\nrequired_stable_refs = []\n'
+            config.write_text(base)
+            self.assertFalse(read_policy(config).release_check)
+            config.write_text(base + 'release_check = true\n')
+            with self.assertRaises(ValueError):
+                read_policy(config)
+            (root / 'scripts').mkdir()
+            script = root / 'scripts/release-check.sh'
+            script.write_text('#!/bin/bash\nexit 0\n')
+            self.assertTrue(read_policy(config).release_check)
+            config.write_text(base + 'release_check = "true"\n')
+            with self.assertRaises(ValueError):
+                read_policy(config)
+            config.write_text(base + 'release_check = true\n')
+            script.unlink()
+            script.symlink_to(config)
+            with self.assertRaises(ValueError):
+                read_policy(config)
+
+    def test_run_custom_release_check_from_host_with_exact_wheel_environment(self):
+        from scripts.host_policy import run_release_check
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            extension, host = root/'extension', root/'host'
+            script = extension/'.github/scripts/release-check.sh'
+            script.parent.mkdir(parents=True)
+            host.mkdir()
+            wheels = root/'dist'
+            wheels.mkdir()
+            wheel = wheels/'demo-0.1-py3-none-any.whl'
+            wheel.write_bytes(b'candidate')
+            script.write_text('test "$PWD" = "$DEERFLOW_HOST_DIR/backend"\n'
+                'test "$DEERFLOW_EXTENSION_SOURCE" = "' + str(extension.resolve()) + '"\n'
+                'test "$DEERFLOW_WHEEL" = "' + str(wheel.resolve()) + '"\n'
+                'test -x "$DEERFLOW_PYTHON"\n'
+                'test "$DEERFLOW_HOST_SHA" = "' + 'a'*40 + '"\n')
+            (host/'backend').mkdir()
+            run_release_check(extension, host, wheel, Path(sys.executable), 'a'*40)
+            script.write_text('exit 9\n')
+            with self.assertRaises(subprocess.CalledProcessError):
+                run_release_check(extension, host, wheel, Path(sys.executable), 'a'*40)
+            script.unlink()
+            with self.assertRaises(ValueError):
+                run_release_check(extension, host, wheel, Path(sys.executable), 'a'*40)
+
+    def test_shared_gate_wired_before_receipt_in_both_ci_paths(self):
+        candidate = (ROOT/'.github/workflows/extension-reusable-candidate-check.yml').read_text()
+        ordinary = (ROOT/'.github/workflows/extension-reusable-ci.yml').read_text()
+        version = (ROOT/'.github/workflows/extension-reusable-version-ci.yml').read_text()
+        ci = (ROOT/'template/extension-ci.yml').read_text()
+        release = (ROOT/'template/extension-release.yml').read_text()
+        self.assertLess(candidate.index('Run declared release check'), candidate.index('Write successful candidate test receipt'))
+        self.assertIn('Run declared release check', ordinary)
+        self.assertIn('release_check: ${{ inputs.release_check }}', version)
+        self.assertIn('release_check: ${{ needs.host-policy.outputs.release_check == \'true\' }}', ci)
+        self.assertIn('release_check: ${{ needs.prepare.outputs.release_check == \'true\' }}', release)
+        self.assertNotIn('Run declared release check', release.split('  publish:\n')[1])

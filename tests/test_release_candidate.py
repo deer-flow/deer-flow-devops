@@ -33,7 +33,7 @@ def fixture():
         source_sha=SHA,source_tree=TREE,devops_ref=PIN,version="0.1.0",wheel=WHEEL,
         wheel_sha256=DIGEST,sdist=SDIST,sdist_sha256=SOURCE_DIGEST,run_id=RUN_ID,run_attempt=2,event="push",
         baseline_ref="v2.2.0",required_stable_refs=[],required_targets=[TARGETS[0]],
-        registry_required_hosts=["2.2.0"],required_dependency_deltas={"baseline":DELTAS})
+        registry_required_hosts=["2.2.0"],release_check=False,required_release_checks={"baseline":"not_configured"},required_dependency_deltas={"baseline":DELTAS})
     run = dict(id=RUN_ID,run_attempt=2,event="push",status="completed",conclusion="success",
         head_sha=SHA,head_branch="main",head_repository={"full_name":REPO},
         repository={"full_name":REPO},path=".github/workflows/ci.yml",
@@ -80,7 +80,7 @@ class ReleaseCandidateTest(unittest.TestCase):
         ev,run,jobs=fixture()
         receipt=dict(schema_version=1,stage="candidate",source_repository=REPO,source_sha=SHA,
             package=REPO.split("/")[1],version="0.1.0",host_ref=HOST,required=True,status="passed",
-            wheel=WHEEL,wheel_sha256=DIGEST,event="pull_request",run_url=RUN_URL,dependency_delta=DELTAS)
+            wheel=WHEEL,wheel_sha256=DIGEST,event="pull_request",run_url=RUN_URL,dependency_delta=DELTAS,release_check="not_configured")
         self.assertEqual(gate.verify_receipts(TARGETS,{"baseline":receipt},repository=REPO,
             version="0.1.0",source_sha=SHA,wheel_name=WHEEL,wheel_sha256=DIGEST,event="pull_request",run_url=RUN_URL),[TARGETS[0]])
         for bad in ({},{"baseline":{k:v for k,v in receipt.items() if k!="dependency_delta"}},{"baseline":{**receipt,"wheel_sha256":"f"*64}},{"baseline":{**receipt,"host_ref":"f"*40}}):
@@ -107,11 +107,11 @@ class ReleaseCandidateTest(unittest.TestCase):
             folder=receipts/"candidate-compatibility-baseline-2"; folder.mkdir()
             receipt=dict(schema_version=1,stage="candidate",source_repository=REPO,source_sha=SHA,
                 package=REPO.split("/")[1],version="0.1.0",host_ref=HOST,required=True,status="passed",
-                wheel=WHEEL,wheel_sha256=DIGEST,event="pull_request",run_url=RUN_URL,dependency_delta=DELTAS)
+                wheel=WHEEL,wheel_sha256=DIGEST,event="pull_request",run_url=RUN_URL,dependency_delta=DELTAS,release_check="not_configured")
             (folder/"compatibility.json").write_text(json.dumps(receipt))
             output=root/"release-candidate.json"
             env=dict(SOURCE_REPOSITORY=REPO,SOURCE_SHA=SHA,SOURCE_TREE=TREE,CANDIDATE_VERSION="0.1.0",
-                     DEVOPS_REF=PIN,BASELINE_REF="v2.2.0",REQUIRED_STABLE_REFS="",GITHUB_RUN_ATTEMPT="2",
+                     DEVOPS_REF=PIN,BASELINE_REF="v2.2.0",REQUIRED_STABLE_REFS="",RELEASE_CHECK="false",GITHUB_RUN_ATTEMPT="2",
                      GITHUB_RUN_ID=str(RUN_ID),GITHUB_EVENT_NAME="pull_request",GITHUB_REPOSITORY=REPO,
                      MATRIX=json.dumps({"include":TARGETS}))
             with patch.dict(os.environ,env,clear=True):
@@ -124,6 +124,24 @@ class ReleaseCandidateTest(unittest.TestCase):
             self.assertEqual(evidence["registry_required_hosts"],["2.2.0"])
             self.assertEqual(evidence["required_dependency_deltas"],{"baseline":DELTAS})
             self.assertEqual(evidence["run_attempt"],2)
+            self.assertEqual(evidence["required_release_checks"], {"baseline":"not_configured"})
+            args = SimpleNamespace(wheels=wheels,sdists=sdists,receipts=receipts,output=output)
+            with patch.dict(os.environ,{**env,"RELEASE_CHECK":"true"},clear=True):
+                with self.assertRaises(ValueError):
+                    gate.seal(args)
+                (folder/"compatibility.json").write_text(json.dumps({**receipt,"release_check":"passed"}))
+                gate.seal(args)
+            custom_evidence=json.loads(output.read_text())
+            self.assertTrue(custom_evidence["release_check"])
+            self.assertEqual(custom_evidence["required_release_checks"], {"baseline":"passed"})
+            assets=root/"assets"; assets.mkdir()
+            (assets/WHEEL).write_bytes(PAYLOAD)
+            (assets/SDIST).write_bytes(SOURCE)
+            self.assertEqual(gate.verify_bundle(custom_evidence, assets, {"release_check":True}), (WHEEL, SDIST))
+            with self.assertRaises(ValueError):
+                gate.verify_bundle({**custom_evidence,"required_release_checks":{}}, assets, {"release_check":True})
+            with self.assertRaises(ValueError):
+                gate.verify_bundle(custom_evidence, assets, {"release_check":False})
 
     def test_manual_candidate_only_from_main(self):
         ev,run,jobs=fixture()
@@ -140,7 +158,7 @@ class ReleaseCandidateTest(unittest.TestCase):
             root=Path(tmp); ext=root/"extension";ext.mkdir()
             (ext/"pyproject.toml").write_text('[project]\nname="deerflow-extension-demo"\nversion="0.1.0"\n')
             out=root/"dist"
-            args=SimpleNamespace(extension=ext,tools=root,devops_ref=PIN,output=out,host_ref="v2.2.0",required_stable_refs="")
+            args=SimpleNamespace(extension=ext,tools=root,devops_ref=PIN,output=out,host_ref="v2.2.0",required_stable_refs="",release_check="false")
             def github(path,**kw):
                 if "workflows/ci.yml/runs?" in path:
                     return {"workflow_runs":[run] if "event=push" in path else []}
@@ -165,7 +183,7 @@ class ReleaseCandidateTest(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root=Path(tmp); ext=root/"extension";ext.mkdir()
             (ext/"pyproject.toml").write_text('[project]\nname="deerflow-extension-demo"\nversion="0.1.0"\n')
-            args=SimpleNamespace(extension=ext,tools=root,devops_ref=PIN,output=root/"dist",host_ref="v2.2.0",required_stable_refs="")
+            args=SimpleNamespace(extension=ext,tools=root,devops_ref=PIN,output=root/"dist",host_ref="v2.2.0",required_stable_refs="",release_check="false")
             with patch.dict(os.environ,{"GITHUB_REPOSITORY":REPO}), patch.object(gate,"git",side_effect=[TREE,PIN]), patch.object(gate,"github",return_value={"workflow_runs":[]}):
                 with self.assertRaises(gate.NoCandidate):gate.prepare(args)
             with patch.dict(os.environ,{"GITHUB_REPOSITORY":REPO}), patch.object(gate,"git",side_effect=[TREE,PIN]), patch.object(gate,"github",side_effect=RuntimeError("API unavailable")):
@@ -196,3 +214,30 @@ class ReleaseCandidateTest(unittest.TestCase):
         jobs.append({"name":"version-compatibility / compatibility (current-main, " + "e"*40 + ", false) / Candidate wheel (current-main)",
                      "conclusion":"failure","steps":[]})
         self.assertEqual(self.validate(ev,run,jobs), (WHEEL, SDIST))
+
+    def test_opt_in_requires_gate_receipt_and_actual_successful_step(self):
+        ev, run, jobs = fixture()
+        ev.update(release_check=True, required_release_checks={"baseline":"passed"})
+        with self.assertRaises(ValueError):
+            self.validate(ev, run, jobs, release_check=True)
+        jobs[1]["steps"].append({"name":"Run declared release check","conclusion":"success"})
+        jobs.append({"name":"advisory current-main", "conclusion":"failure", "steps":[{"name":"Run declared release check","conclusion":"failure"}]})
+        self.assertEqual(self.validate(ev, run, jobs, release_check=True), (WHEEL, SDIST))
+        for bad in ({**ev,"release_check":False}, {**ev,"required_release_checks":{}},
+                    {**ev,"required_release_checks":{"baseline":"not_configured"}}):
+            with self.assertRaises(ValueError):
+                self.validate(bad,run,jobs,release_check=True)
+        jobs[1]["steps"][-1]["conclusion"]="failure"
+        with self.assertRaises(ValueError):
+            self.validate(ev,run,jobs,release_check=True)
+
+    def test_declared_check_requires_matching_receipt(self):
+        receipt=dict(schema_version=1,stage="candidate",source_repository=REPO,source_sha=SHA,
+            package=REPO.split("/")[1],version="0.1.0",host_ref=HOST,required=True,status="passed",
+            wheel=WHEEL,wheel_sha256=DIGEST,event="pull_request",run_url=RUN_URL,dependency_delta=DELTAS,release_check="not_configured")
+        kw=dict(repository=REPO,version="0.1.0",source_sha=SHA,wheel_name=WHEEL,
+                wheel_sha256=DIGEST,event="pull_request",run_url=RUN_URL,release_check=True)
+        for status in (None,"not_configured","failed"):
+            with self.assertRaises(ValueError):
+                gate.verify_receipts(TARGETS,{"baseline":{**receipt,"release_check":status}},**kw)
+        self.assertEqual(gate.verify_receipts(TARGETS,{"baseline":{**receipt,"release_check":"passed"}},**kw),[TARGETS[0]])

@@ -15,6 +15,10 @@ on:
         description: Space-separated exact stable host tags explicitly supported by this extension
         type: string
         default: ''
+      release_check:
+        description: Run the declared optional extension release check
+        type: boolean
+        default: false
       force_candidate:
         description: Force verification of the reviewed main or tag tree for release evidence
         type: boolean
@@ -75,9 +79,24 @@ jobs:
           HOST_REF: ${{ inputs.host_ref }}
           REQUIRED_STABLE_REFS: ${{ inputs.required_stable_refs }}
           DEVOPS_REF: ${{ inputs.devops_ref }}
+          RELEASE_CHECK: ${{ inputs.release_check }}
+          SOURCE_REPOSITORY_OVERRIDE: ${{ inputs.source_repository }}
         run: |
           test "$(git -C version-tools rev-parse HEAD)" = "$DEVOPS_REF"
           test "$(git -C extension rev-parse HEAD)" = "$CANDIDATE_REF"
+          # Legacy external fixture repositories predate the shared declaration.
+          # All normal callers must agree with the reviewed source tree.
+          if [[ -f extension/.github/deerflow-compatibility.toml || -z "$SOURCE_REPOSITORY_OVERRIDE" || "$GITHUB_REPOSITORY" != deer-flow/deer-flow-devops || "$RELEASE_CHECK" == true ]]; then
+            python3 - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'version-tools')
+          from scripts.host_policy import read_policy, policy_from_values
+          policy = read_policy(Path('extension/.github/deerflow-compatibility.toml'))
+          if policy != policy_from_values(os.environ['HOST_REF'], os.environ['REQUIRED_STABLE_REFS'].split(), os.environ['RELEASE_CHECK'] == 'true'):
+              raise ValueError('Candidate inputs differ from the reviewed host policy')
+          PY
+          fi
           echo "source_sha=$CANDIDATE_REF" >> "$GITHUB_OUTPUT"
           echo "source_tree=$(git -C extension rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
           force=()
@@ -135,6 +154,7 @@ jobs:
       host_ref: ${{ matrix.host_ref }}
       devops_ref: ${{ inputs.devops_ref }}
       required: ${{ matrix.required }}
+      release_check: ${{ inputs.release_check }}
       label: ${{ matrix.label }}
       artifact_name: version-candidate-wheel-${{ github.run_attempt }}
       candidate_version: ${{ needs.candidate.outputs.version }}
@@ -208,6 +228,7 @@ jobs:
           DEVOPS_REF: ${{ inputs.devops_ref }}
           BASELINE_REF: ${{ inputs.host_ref }}
           REQUIRED_STABLE_REFS: ${{ inputs.required_stable_refs }}
+          RELEASE_CHECK: ${{ inputs.release_check }}
         run: |
           test "$(git -C version-tools rev-parse HEAD)" = "$DEVOPS_REF"
           python3 version-tools/scripts/release_candidate.py seal \

@@ -15,6 +15,10 @@ on:
         description: Whether this compatibility target gates the version PR
         type: boolean
         required: true
+      release_check:
+        description: Whether the reviewed source opts in to the release check
+        type: boolean
+        default: false
       label:
         description: Unique candidate matrix target name
         type: string
@@ -176,10 +180,17 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/host/backend
           EXTENSION_TEST_PATH: ${{ inputs.test_path }}
         run: ../host/backend/.venv/bin/python -m pytest -q "./$EXTENSION_TEST_PATH"
+      - name: Run declared release check
+        if: inputs.release_check
+        run: |
+          python3 version-tools/scripts/host_policy.py extension/.github/deerflow-compatibility.toml \
+            --run-release-check --host host --wheel dist/*.whl --python host/backend/.venv/bin/python \
+            --host-sha "$(git -C host rev-parse HEAD)"
       - name: Write successful candidate test receipt
         env:
           HOST_REF: ${{ inputs.host_ref }}
           REQUIRED: ${{ inputs.required }}
+          RELEASE_CHECK: ${{ inputs.release_check }}
           SOURCE_REF: ${{ inputs.source_ref || github.sha }}
           CANDIDATE_VERSION: ${{ inputs.candidate_version }}
           SOURCE_REPOSITORY: ${{ inputs.source_repository || github.repository }}
@@ -205,6 +216,7 @@ jobs:
               'dependency_delta': json.loads((Path(os.environ['RUNNER_TEMP']) / 'host-delta.json').read_text()),
               'required': os.environ['REQUIRED'] == 'true',
               'status': 'passed',
+              'release_check': 'passed' if os.environ['RELEASE_CHECK'] == 'true' else 'not_configured',
               'wheel': wheel.name,
               'wheel_sha256': hashlib.sha256(wheel.read_bytes()).hexdigest(),
               'source_repository': os.environ['SOURCE_REPOSITORY'],

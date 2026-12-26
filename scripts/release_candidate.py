@@ -70,7 +70,7 @@ def valid_dependency_delta(delta):
 
 
 def verify_receipts(targets, receipts, *, repository, version, source_sha, wheel_name,
-                    wheel_sha256, event, run_url):
+                    wheel_sha256, event, run_url, release_check=False):
     required = [target for target in targets if target["required"] is True]
     require(required and len({x["label"] for x in required}) == len(required)
             and len({x["host_ref"] for x in required}) == len(required), "invalid candidate policy targets")
@@ -86,6 +86,8 @@ def verify_receipts(targets, receipts, *, repository, version, source_sha, wheel
                 "missing or mismatched required receipt: " + target["label"])
         require(valid_dependency_delta(receipt.get("dependency_delta")),
                 "missing or invalid dependency evidence: " + target["label"])
+        require(receipt.get("release_check") == ("passed" if release_check else "not_configured"),
+                "missing or invalid release check receipt: " + target["label"])
     return required
 
 
@@ -105,6 +107,13 @@ def validate_assets(evidence, wheel, sdist):
     return names
 
 
+def verify_required_checks(evidence, targets, release_check):
+    require(type(release_check) is bool and evidence.get("release_check") is release_check,
+            "sealed release-check declaration differs")
+    expected = {target["label"]: "passed" if release_check else "not_configured" for target in targets}
+    require(evidence.get("required_release_checks") == expected, "missing or invalid required release checks")
+
+
 def verify_bundle(evidence, directory, expected):
     require(evidence.get("schema_version") == 2 and evidence.get("stage") == "release-candidate"
             and all(evidence.get(key) == value for key, value in expected.items()),
@@ -121,6 +130,7 @@ def verify_bundle(evidence, directory, expected):
     require(isinstance(deltas, dict) and set(deltas) == {target["label"] for target in targets}
             and all(valid_dependency_delta(delta) for delta in deltas.values()),
             "sealed bundle lacks required dependency evidence")
+    verify_required_checks(evidence, targets, expected.get("release_check", False))
     paths = {path.name: path for path in directory.iterdir()}
     names = evidence.get("wheel", ""), evidence.get("sdist", "")
     require(WHEEL.fullmatch(names[0]) and SDIST.fullmatch(names[1])
@@ -137,14 +147,14 @@ def verify_bundle_command(args):
     expected = dict(source_repository=args.repository, source_sha=args.source_sha,
                     version=args.version, event=os.environ["GITHUB_EVENT_NAME"],
                     run_id=int(os.environ["GITHUB_RUN_ID"]), run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),
-                    devops_ref=args.devops_ref)
+                    devops_ref=args.devops_ref, release_check=args.release_check == "true")
     verify_bundle(evidence, args.assets, expected)
     print("Verified both sealed candidate distributions.")
 
 
 def validate_candidate(evidence, run, jobs, *, repository, version, tree,
                        devops_ref, source_tree, wheel, sdist, required_hosts,
-                       baseline_ref, required_stable_refs):
+                       baseline_ref, required_stable_refs, release_check=False):
     # Never promote a fork/PR run's artifacts. Green PR CI is useful feedback,
     # but a release only consumes evidence produced by the reviewed main branch.
     require(run.get("repository", {}).get("full_name") == repository
@@ -187,6 +197,7 @@ def validate_candidate(evidence, run, jobs, *, repository, version, tree,
     require(isinstance(deltas, dict) and set(deltas) == {x["label"] for x in targets}
             and all(valid_dependency_delta(delta) for delta in deltas.values()),
             "candidate lacks required dependency evidence")
+    verify_required_checks(evidence, targets, release_check)
     for target in targets:
         label, host = target["label"], target["host_ref"]
         expected = f"version-compatibility / compatibility ({label}, {host}, true) / Candidate wheel ({label})"
@@ -194,6 +205,9 @@ def validate_candidate(evidence, run, jobs, *, repository, version, tree,
         require(len(matches) == 1 and successful_step(matches[0], "Run compatibility tests against the candidate wheel")
                 and successful_step(matches[0], "Write successful candidate test receipt"),
                 "required candidate job did not pass: " + label)
+        if release_check:
+            require(successful_step(matches[0], "Run declared release check"),
+                    "required release check did not pass: " + label)
     return validate_assets(evidence, wheel, sdist)
 
 
@@ -250,9 +264,12 @@ def seal(args):
         if path.is_file():
             require(path.stat().st_size <= MAX_JSON, "oversized receipt")
             receipts[label] = json.loads(path.read_text())
+    release_check = os.environ["RELEASE_CHECK"]
+    require(release_check in {"true", "false"}, "invalid release-check declaration")
+    release_check = release_check == "true"
     required = verify_receipts(targets, receipts, repository=repo, version=version,
         source_sha=source_sha, wheel_name=wheel.name, wheel_sha256=digest, event=event,
-        run_url=f"https://github.com/{owner}/actions/runs/{run_id}")
+        run_url=f"https://github.com/{owner}/actions/runs/{run_id}", release_check=release_check)
     require(all(SHA.fullmatch(x) for x in (source_sha, tree, ref)), "invalid candidate commit identity")
     policy = policy_from_values(baseline, os.environ["REQUIRED_STABLE_REFS"].split())
     args.output.write_text(json.dumps(dict(schema_version=2, stage="release-candidate",
@@ -261,7 +278,8 @@ def seal(args):
         sdist=source.name, sdist_sha256=sha256(source.read_bytes()), run_id=run_id,
         run_attempt=attempt, event=event, baseline_ref=baseline,
         required_stable_refs=list(policy.required_stable_refs), required_targets=required,
-        registry_required_hosts=policy.registry_claims,
+        registry_required_hosts=policy.registry_claims, release_check=release_check,
+        required_release_checks={target["label"]: receipts[target["label"]]["release_check"] for target in required},
         required_dependency_deltas={target["label"]: receipts[target["label"]]["dependency_delta"] for target in required}), indent=2) + "\n")
     require(args.output.stat().st_size <= MAX_JSON, "oversized sealed candidate evidence")
 
@@ -309,7 +327,8 @@ def prepare(args):
             jobs = list(pages(f"repos/{repo}/actions/runs/{rid}/attempts/{attempt}/jobs", "jobs"))
             name, source_name = validate_candidate(ev, run, jobs, repository=repo, version=version,
                 tree=tree, source_tree=source_tree, devops_ref=args.devops_ref, wheel=wheel, sdist=source,
-                required_hosts=required_hosts, baseline_ref=args.host_ref, required_stable_refs=refs)
+                required_hosts=required_hosts, baseline_ref=args.host_ref, required_stable_refs=refs,
+                release_check=args.release_check == "true")
             args.output.mkdir(parents=True, exist_ok=True)
             require(not any(args.output.iterdir()), "release output must be empty")
             (args.output / name).write_bytes(wheel)
@@ -336,6 +355,7 @@ def main():
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--host-ref", required=True)
     p.add_argument("--required-stable-refs", default="")
+    p.add_argument("--release-check", choices=("true", "false"), default="false")
     v = sub.add_parser("verify-bundle")
     v.add_argument("--evidence", type=Path, required=True)
     v.add_argument("--assets", type=Path, required=True)
@@ -343,6 +363,7 @@ def main():
     v.add_argument("--source-sha", required=True)
     v.add_argument("--version", required=True)
     v.add_argument("--devops-ref", required=True)
+    v.add_argument("--release-check", choices=("true", "false"), default="false")
     args = parser.parse_args()
     try:
         {"seal": seal, "prepare": prepare, "verify-bundle": verify_bundle_command}[args.command](args)
