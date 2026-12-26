@@ -11,11 +11,6 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
-env:
-  # Keep the same reviewed host policy in ci.yml and release.yml.
-  RELEASE_HOST_REF: v2.2.0
-  RELEASE_REQUIRED_STABLE_REFS: ''
-
 jobs:
   prepare:
     runs-on: ubuntu-latest
@@ -26,8 +21,8 @@ jobs:
       reused: ${{ steps.evidence.outputs.reused }}
       tag_sha: ${{ steps.tag.outputs.sha }}
       version: ${{ steps.tag.outputs.version }}
-      host_ref: ${{ env.RELEASE_HOST_REF }}
-      required_stable_refs: ${{ env.RELEASE_REQUIRED_STABLE_REFS }}
+      host_ref: ${{ steps.policy.outputs.host_ref }}
+      required_stable_refs: ${{ steps.policy.outputs.required_stable_refs }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -48,6 +43,11 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
+      - name: Read reviewed host policy from the tag tree
+        id: policy
+        run: |
+          test "$(git -C version-tools rev-parse HEAD)" = PINNED_DEVOPS_COMMIT
+          python3 version-tools/scripts/host_policy.py extension/.github/deerflow-compatibility.toml >> "$GITHUB_OUTPUT"
       - name: Match tag to package version and name
         id: tag
         working-directory: extension
@@ -68,6 +68,8 @@ jobs:
         id: evidence
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_HOST_REF: ${{ steps.policy.outputs.host_ref }}
+          RELEASE_REQUIRED_STABLE_REFS: ${{ steps.policy.outputs.required_stable_refs }}
         run: |
           rc=0
           python3 version-tools/scripts/release_candidate.py prepare \

@@ -9,6 +9,11 @@ import tomllib
 from pathlib import Path
 from urllib.parse import quote
 
+try:
+    from .host_policy import policy_from_values
+except ImportError:
+    from host_policy import policy_from_values
+
 
 REPO = 'repos/bytedance/deer-flow'
 SHA = re.compile(r'[0-9a-f]{40}')
@@ -86,6 +91,8 @@ def main():
     parser.add_argument('--candidate', required=True)
     parser.add_argument("--force-candidate", action="store_true")
     args = parser.parse_args()
+    # Invalid or missing declarations must block even when the version is unchanged.
+    policy_from_values(args.host_ref, args.required_stable_refs.split())
     change = version_change(args.extension, args.base, args.candidate, force=args.force_candidate)
     if change is None:
         print('changed=false')

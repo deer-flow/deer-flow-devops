@@ -1,0 +1,4 @@
+# Reviewed host policy for ordinary CI, version candidates and release tags.
+# Prefer an exact stable tag or full upstream development commit.
+host_ref = "v2.2.0"
+required_stable_refs = []

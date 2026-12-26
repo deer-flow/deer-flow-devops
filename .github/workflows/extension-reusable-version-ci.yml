@@ -133,6 +133,7 @@ jobs:
     uses: ./.github/workflows/extension-reusable-candidate-check.yml
     with:
       host_ref: ${{ matrix.host_ref }}
+      devops_ref: ${{ inputs.devops_ref }}
       required: ${{ matrix.required }}
       label: ${{ matrix.label }}
       artifact_name: version-candidate-wheel-${{ github.run_attempt }}

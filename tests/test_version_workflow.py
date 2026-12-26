@@ -105,27 +105,24 @@ class VersionWorkflowTest(unittest.TestCase):
         self.assertIn('id-token: write', suffix)
         self.assertNotIn('actions/checkout@', suffix)
 
-    def test_all_seed_manifests_render_version_ci_with_pinned_ref(self):
-        template = ROOT / 'template/extension-ci.yml'
+    def test_all_seed_manifests_render_shared_policy_with_pinned_workflows(self):
+        from scripts.host_policy import read_policy
         script = (ROOT / 'scripts/seed_extension.sh').read_text()
         self.assertIn('s/PINNED_DEVOPS_COMMIT/$devops_commit/g', script)
         commit = 'a' * 40
-        for manifest in sorted((ROOT / 'extensions').glob('*.json')):
-            with self.subTest(manifest=manifest.name):
-                host_ref = json.loads(manifest.read_text())['host_ref']
-                rendered = subprocess.check_output(['sed', '-e', f's/PINNED_DEVOPS_COMMIT/{commit}/g',
-                    '-e', f's#host_ref: v2.2.0#host_ref: {host_ref}#g', str(template)], text=True)
-                self.assertNotIn('PINNED_DEVOPS_COMMIT', rendered)
-                self.assertIn(f'host_ref: {host_ref}', rendered)
-                self.assertIn(f'devops_ref: {commit}', rendered)
-                self.assertIn(f'extension-reusable-version-ci.yml@{commit}', rendered)
-                self.assertIn("if: github.event_name == 'pull_request'", rendered)
-                self.assertIn('current-main:', rendered)
-                release = subprocess.check_output(['sed', '-e', f's/PINNED_DEVOPS_COMMIT/{commit}/g',
-                    '-e', f's#RELEASE_HOST_REF: v2.2.0#RELEASE_HOST_REF: {host_ref}#g',
-                    str(ROOT / 'template/extension-release.yml')], text=True)
-                self.assertIn(f'RELEASE_HOST_REF: {host_ref}', release)
-                self.assertIn('s#RELEASE_HOST_REF: v2.2.0#RELEASE_HOST_REF: $HOST_REF#g', script)
+        with tempfile.TemporaryDirectory() as tmp:
+            policy_path = Path(tmp) / 'compatibility.toml'
+            for manifest in sorted((ROOT / 'extensions').glob('*.json')):
+                with self.subTest(manifest=manifest.name):
+                    host_ref = json.loads(manifest.read_text())['host_ref']
+                    policy_path.write_text((ROOT / 'template/extension-host-policy.toml').read_text().replace('v2.2.0',host_ref))
+                    self.assertEqual(read_policy(policy_path).host_ref, host_ref)
+                    for filename in ('extension-ci.yml','extension-release.yml'):
+                        rendered = (ROOT / 'template' / filename).read_text().replace('PINNED_DEVOPS_COMMIT',commit)
+                        self.assertNotIn('PINNED_DEVOPS_COMMIT',rendered)
+                        self.assertIn('.github/deerflow-compatibility.toml',rendered)
+                        self.assertNotIn('host_ref: v2.2.0',rendered)
+                        self.assertIn(f'extension-reusable-version-ci.yml@{commit}',rendered)
 
     def test_version_matrix_builds_once_and_skips_unchanged_version(self):
         workflow = (ROOT / '.github/workflows/extension-reusable-version-ci.yml').read_text()
@@ -216,3 +213,55 @@ class VersionWorkflowTest(unittest.TestCase):
                        'COMPATIBILITY_RESULT': compatibility}
                 result = subprocess.run(['bash', '-e', '-c', code], env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
+class SharedReleasePolicyTest(unittest.TestCase):
+    def test_one_policy_maps_to_both_ci_inputs_and_registry_claims(self):
+        from scripts.host_policy import read_policy
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'compatibility.toml'
+            path.write_text('host_ref = "' + 'a' * 40 + '"\nrequired_stable_refs = ["v2.2.0"]\n')
+            policy = read_policy(path)
+            self.assertEqual(policy.host_ref, 'a' * 40)
+            self.assertEqual(policy.required_stable_refs, ('v2.2.0',))
+            self.assertEqual(policy.registry_claims, ['dev:' + 'a' * 40, '2.2.0'])
+            path.write_text('host_ref = "main"\nrequired_stable_refs = []\n')
+            self.assertEqual(read_policy(path).registry_claims, ['current-main'])
+
+    def test_invalid_policy_cannot_silently_fall_back(self):
+        from scripts.host_policy import read_policy
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'compatibility.toml'
+            for content in ('host_ref = "feature"\nrequired_stable_refs = []',
+                            'host_ref = "v2.2.0"\nrequired_stable_refs = ["main"]',
+                            'host_ref = "v2.2.0"\nrequired_stable_refs = ["v2.2.0", "v2.2.0"]',
+                            'host_ref = "v2.2.0"\nrequired_stable_refs = []\nextra = true'):
+                path.write_text(content)
+                with self.subTest(content=content), self.assertRaises(ValueError):
+                    read_policy(path)
+
+    def test_manual_candidate_refresh_does_not_run_standalone_baseline_or_main(self):
+        template = (ROOT / 'template/extension-ci.yml').read_text()
+        baseline = template.split('  compatible-release:\n', 1)[1].split('  version-compatibility:', 1)[0]
+        main = template.split('  current-main:\n', 1)[1]
+        self.assertIn("github.event_name != 'workflow_dispatch' || !inputs.verify_release_candidate", baseline)
+        self.assertIn("github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.verify_release_candidate)", main)
+        self.assertIn("needs.host-policy.outputs.host_ref", baseline)
+        version = template.split('  version-compatibility:\n',1)[1].split('  current-main:',1)[0]
+        self.assertIn("!cancelled()", version) # still produce a failed policy check on invalid/failed host config
+
+
+    def test_dependency_delta_records_added_removed_and_changed_versions(self):
+        from scripts.candidate_dependencies import dependency_delta
+        self.assertEqual(
+            dependency_delta({'unchanged':'1','charset-normalizer':'3.4.7','removed':'2'},
+                {'unchanged':'1','charset-normalizer':'3.5.3','opendockit':'0.4.3'}),
+            {'charset-normalizer': {'before':'3.4.7','after':'3.5.3'},
+             'opendockit': {'before':None,'after':'0.4.3'}, 'removed':{'before':'2','after':None}})
+
+    def test_invalid_policy_fails_planner_before_unchanged_version_skip(self):
+        result = subprocess.run([sys.executable, str(ROOT / 'scripts/plan_version_hosts.py'),
+            '--host-ref', '', '--extension', '.', '--base', 'a' * 40,
+            '--candidate', 'a' * 40], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('host_ref must be', result.stderr)
+        self.assertNotIn('changed=false', result.stdout)

@@ -20,8 +20,10 @@ import zipfile
 
 try:
     from .plan_version_hosts import resolve
+    from .host_policy import policy_from_values
 except ImportError:
     from plan_version_hosts import resolve
+    from host_policy import policy_from_values
 
 SHA = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -56,6 +58,17 @@ def read_zip(blob, name, limit):
         return archive.read(entries[0])
 
 
+def valid_dependency_delta(delta):
+    return isinstance(delta, dict) and len(delta) <= 512 and all(
+        isinstance(name, str) and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name)
+        and isinstance(change, dict) and set(change) == {"before", "after"}
+        and change["before"] != change["after"]
+        and all(value is None or (isinstance(value, str) and 0 < len(value) <= 128
+                                 and not any(ord(c) < 32 for c in value))
+                for value in change.values())
+        for name, change in delta.items())
+
+
 def verify_receipts(targets, receipts, *, repository, version, source_sha, wheel_name,
                     wheel_sha256, event, run_url):
     required = [target for target in targets if target["required"] is True]
@@ -71,6 +84,8 @@ def verify_receipts(targets, receipts, *, repository, version, source_sha, wheel
                         wheel=wheel_name, wheel_sha256=wheel_sha256, event=event, run_url=run_url)
         require(all(receipt.get(key) == value for key, value in expected.items()),
                 "missing or mismatched required receipt: " + target["label"])
+        require(valid_dependency_delta(receipt.get("dependency_delta")),
+                "missing or invalid dependency evidence: " + target["label"])
     return required
 
 
@@ -94,6 +109,18 @@ def verify_bundle(evidence, directory, expected):
     require(evidence.get("schema_version") == 2 and evidence.get("stage") == "release-candidate"
             and all(evidence.get(key) == value for key, value in expected.items()),
             "sealed candidate bundle identity mismatch")
+    policy = policy_from_values(evidence.get("baseline_ref"), evidence.get("required_stable_refs"))
+    require(evidence.get("registry_required_hosts") == policy.registry_claims,
+            "sealed bundle host declarations differ")
+    targets = evidence.get("required_targets")
+    require(isinstance(targets, list) and bool(targets) and all(
+        isinstance(target, dict) and target.get("required") is True
+        and LABEL.fullmatch(target.get("label", "")) and SHA.fullmatch(target.get("host_ref", ""))
+        for target in targets), "sealed bundle lacks valid required targets")
+    deltas = evidence.get("required_dependency_deltas")
+    require(isinstance(deltas, dict) and set(deltas) == {target["label"] for target in targets}
+            and all(valid_dependency_delta(delta) for delta in deltas.values()),
+            "sealed bundle lacks required dependency evidence")
     paths = {path.name: path for path in directory.iterdir()}
     names = evidence.get("wheel", ""), evidence.get("sdist", "")
     require(WHEEL.fullmatch(names[0]) and SDIST.fullmatch(names[1])
@@ -139,6 +166,8 @@ def validate_candidate(evidence, run, jobs, *, repository, version, tree,
     require(evidence.get("baseline_ref") == baseline_ref
             and evidence.get("required_stable_refs") == required_stable_refs,
             "candidate host declarations differ from trusted release caller")
+    require(evidence.get("registry_required_hosts") == policy_from_values(baseline_ref, required_stable_refs).registry_claims,
+            "candidate registry claims differ from trusted release caller")
     workflows = {item.get("path"): item.get("sha") for item in run.get("referenced_workflows", [])}
     for filename in ("extension-reusable-version-ci.yml", "extension-reusable-candidate-check.yml"):
         require(workflows.get(f"{DEVOPS}/.github/workflows/{filename}@{devops_ref}") == devops_ref,
@@ -154,6 +183,10 @@ def validate_candidate(evidence, run, jobs, *, repository, version, tree,
             and len(targets) == len(required_hosts)
             and len({x["label"] for x in targets}) == len(targets),
             "required host policy changed since candidate verification")
+    deltas = evidence.get("required_dependency_deltas")
+    require(isinstance(deltas, dict) and set(deltas) == {x["label"] for x in targets}
+            and all(valid_dependency_delta(delta) for delta in deltas.values()),
+            "candidate lacks required dependency evidence")
     for target in targets:
         label, host = target["label"], target["host_ref"]
         expected = f"version-compatibility / compatibility ({label}, {host}, true) / Candidate wheel ({label})"
@@ -221,12 +254,16 @@ def seal(args):
         source_sha=source_sha, wheel_name=wheel.name, wheel_sha256=digest, event=event,
         run_url=f"https://github.com/{owner}/actions/runs/{run_id}")
     require(all(SHA.fullmatch(x) for x in (source_sha, tree, ref)), "invalid candidate commit identity")
+    policy = policy_from_values(baseline, os.environ["REQUIRED_STABLE_REFS"].split())
     args.output.write_text(json.dumps(dict(schema_version=2, stage="release-candidate",
         source_repository=repo, source_sha=source_sha, source_tree=tree, devops_ref=ref,
         version=version, wheel=wheel.name, wheel_sha256=digest,
         sdist=source.name, sdist_sha256=sha256(source.read_bytes()), run_id=run_id,
         run_attempt=attempt, event=event, baseline_ref=baseline,
-        required_stable_refs=os.environ["REQUIRED_STABLE_REFS"].split(), required_targets=required), indent=2) + "\n")
+        required_stable_refs=list(policy.required_stable_refs), required_targets=required,
+        registry_required_hosts=policy.registry_claims,
+        required_dependency_deltas={target["label"]: receipts[target["label"]]["dependency_delta"] for target in required}), indent=2) + "\n")
+    require(args.output.stat().st_size <= MAX_JSON, "oversized sealed candidate evidence")
 
 
 def prepare(args):

@@ -25,13 +25,15 @@ SOURCE_DIGEST = hashlib.sha256(SOURCE).hexdigest()
 DIGEST = hashlib.sha256(PAYLOAD).hexdigest()
 RUN_ID = 123
 RUN_URL = f"https://github.com/{REPO}/actions/runs/{RUN_ID}"
+DELTAS = {"charset-normalizer":{"before":"3.4.7","after":"3.5.3"}}
 TARGETS = [{"label":"baseline","host_ref":HOST,"required":True},{"label":"current-main","host_ref":"e"*40,"required":False}]
 
 def fixture():
     evidence = dict(schema_version=2,stage="release-candidate",source_repository=REPO,
         source_sha=SHA,source_tree=TREE,devops_ref=PIN,version="0.1.0",wheel=WHEEL,
         wheel_sha256=DIGEST,sdist=SDIST,sdist_sha256=SOURCE_DIGEST,run_id=RUN_ID,run_attempt=2,event="push",
-        baseline_ref="v2.2.0",required_stable_refs=[],required_targets=[TARGETS[0]])
+        baseline_ref="v2.2.0",required_stable_refs=[],required_targets=[TARGETS[0]],
+        registry_required_hosts=["2.2.0"],required_dependency_deltas={"baseline":DELTAS})
     run = dict(id=RUN_ID,run_attempt=2,event="push",status="completed",conclusion="success",
         head_sha=SHA,head_branch="main",head_repository={"full_name":REPO},
         repository={"full_name":REPO},path=".github/workflows/ci.yml",
@@ -68,6 +70,8 @@ class ReleaseCandidateTest(unittest.TestCase):
             bad={**run,key:value}
             with self.subTest(key=key),self.assertRaises(ValueError):
                 self.validate(ev,bad,jobs)
+        with self.assertRaises(ValueError):
+            self.validate({**ev,"registry_required_hosts":["current-main"]},run,jobs)
         badjobs=copy.deepcopy(jobs);badjobs[1]["steps"][0]["conclusion"]="failure"
         with self.assertRaises(ValueError):
             self.validate(ev,run,badjobs)
@@ -76,10 +80,10 @@ class ReleaseCandidateTest(unittest.TestCase):
         ev,run,jobs=fixture()
         receipt=dict(schema_version=1,stage="candidate",source_repository=REPO,source_sha=SHA,
             package=REPO.split("/")[1],version="0.1.0",host_ref=HOST,required=True,status="passed",
-            wheel=WHEEL,wheel_sha256=DIGEST,event="pull_request",run_url=RUN_URL)
+            wheel=WHEEL,wheel_sha256=DIGEST,event="pull_request",run_url=RUN_URL,dependency_delta=DELTAS)
         self.assertEqual(gate.verify_receipts(TARGETS,{"baseline":receipt},repository=REPO,
             version="0.1.0",source_sha=SHA,wheel_name=WHEEL,wheel_sha256=DIGEST,event="pull_request",run_url=RUN_URL),[TARGETS[0]])
-        for bad in ({},{"baseline":{**receipt,"wheel_sha256":"f"*64}},{"baseline":{**receipt,"host_ref":"f"*40}}):
+        for bad in ({},{"baseline":{k:v for k,v in receipt.items() if k!="dependency_delta"}},{"baseline":{**receipt,"wheel_sha256":"f"*64}},{"baseline":{**receipt,"host_ref":"f"*40}}):
             with self.assertRaises(ValueError):
                 gate.verify_receipts(TARGETS,bad,repository=REPO,version="0.1.0",source_sha=SHA,
                     wheel_name=WHEEL,wheel_sha256=DIGEST,event="pull_request",run_url=RUN_URL)
@@ -103,7 +107,7 @@ class ReleaseCandidateTest(unittest.TestCase):
             folder=receipts/"candidate-compatibility-baseline-2"; folder.mkdir()
             receipt=dict(schema_version=1,stage="candidate",source_repository=REPO,source_sha=SHA,
                 package=REPO.split("/")[1],version="0.1.0",host_ref=HOST,required=True,status="passed",
-                wheel=WHEEL,wheel_sha256=DIGEST,event="pull_request",run_url=RUN_URL)
+                wheel=WHEEL,wheel_sha256=DIGEST,event="pull_request",run_url=RUN_URL,dependency_delta=DELTAS)
             (folder/"compatibility.json").write_text(json.dumps(receipt))
             output=root/"release-candidate.json"
             env=dict(SOURCE_REPOSITORY=REPO,SOURCE_SHA=SHA,SOURCE_TREE=TREE,CANDIDATE_VERSION="0.1.0",
@@ -117,6 +121,8 @@ class ReleaseCandidateTest(unittest.TestCase):
             self.assertEqual(evidence["wheel_sha256"],DIGEST)
             self.assertEqual(evidence["sdist_sha256"],SOURCE_DIGEST)
             self.assertEqual(evidence["required_targets"],[TARGETS[0]])
+            self.assertEqual(evidence["registry_required_hosts"],["2.2.0"])
+            self.assertEqual(evidence["required_dependency_deltas"],{"baseline":DELTAS})
             self.assertEqual(evidence["run_attempt"],2)
 
     def test_manual_candidate_only_from_main(self):
@@ -174,9 +180,19 @@ class ReleaseCandidateTest(unittest.TestCase):
             (root / WHEEL).write_bytes(PAYLOAD)
             (root / SDIST).write_bytes(SOURCE)
             self.assertEqual(gate.verify_bundle(ev, root, expected), (WHEEL, SDIST))
+            with self.assertRaises(ValueError):
+                gate.verify_bundle({**ev, "required_dependency_deltas": {}}, root, expected)
+            with self.assertRaises(ValueError):
+                gate.verify_bundle({**ev, "registry_required_hosts": ["current-main"]}, root, expected)
             with self.assertRaises(ValueError):gate.verify_bundle(ev, root, {**expected, "source_sha": "f"*40})
             (root / SDIST).write_bytes(b"different")
             with self.assertRaises(ValueError):gate.verify_bundle(ev, root, expected)
             (root / SDIST).write_bytes(SOURCE)
             (root / "unverified.txt").write_text("extra")
             with self.assertRaises(ValueError):gate.verify_bundle(ev, root, expected)
+
+    def test_advisory_failure_does_not_prevent_trusted_candidate_reuse(self):
+        ev,run,jobs=fixture()
+        jobs.append({"name":"version-compatibility / compatibility (current-main, " + "e"*40 + ", false) / Candidate wheel (current-main)",
+                     "conclusion":"failure","steps":[]})
+        self.assertEqual(self.validate(ev,run,jobs), (WHEEL, SDIST))
