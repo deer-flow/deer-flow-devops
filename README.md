@@ -206,10 +206,18 @@ maintainers and earlier verified hosts; only the new version is added.
 Review the category, the maintainers under `support.maintainers` and
 `requires_deerflow` before merging the draft.
 
-The job needs the provisioning GitHub App installed on
-`deer-flow/deer-flow-registry` with Contents and Pull requests write access,
-using `PROVISIONING_APP_ID` and `PROVISIONING_APP_PRIVATE_KEY` from the
-`provisioning` environment.
+An organization administrator has to install the provisioning GitHub App on
+`deer-flow/deer-flow-registry` once, with Contents and Pull requests write
+access. The job then mints a short-lived token scoped to that repository
+only, using `PROVISIONING_APP_ID` and `PROVISIONING_APP_PRIVATE_KEY` from the
+`provisioning` environment. The job never changes the App installation, and
+a dry run only reads.
+
+A version is registered only when the extension published both a GitHub
+release and a matching PyPI wheel. The release tag is resolved to an
+immutable commit, the documentation manifest is read at that tag rather than
+at the default branch, and the pull request records the release, the commit
+and the wheel digest.
 
 ## Extension seed manifests
 

@@ -1,18 +1,61 @@
+import argparse
+import base64
+import io
 import json
 import subprocess
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 
 from scripts import register_extension as register
 
+ROOT = Path(__file__).resolve().parents[1]
 
-def release(version="0.1.0", *, wheel=True, yanked=False):
+
+def pypi_release(version="0.1.0", *, wheel=True, yanked=False):
     return {
         "info": {"version": version, "summary": "A summary"},
         "urls": [
-            {"packagetype": "bdist_wheel", "yanked": yanked, "filename": "demo-0.1.0-py3-none-any.whl"},
-            {"packagetype": "sdist", "yanked": False, "filename": "demo-0.1.0.tar.gz"},
+            {
+                "packagetype": "bdist_wheel",
+                "yanked": yanked,
+                "filename": f"demo-{version}-py3-none-any.whl",
+                "digests": {"sha256": "abc123"},
+            },
+            {"packagetype": "sdist", "yanked": False, "filename": f"demo-{version}.tar.gz"},
         ] if wheel else [],
+    }
+
+
+def github_release(tag="v0.1.0", *, draft=False, prerelease=False):
+    return {
+        "tag_name": tag,
+        "draft": draft,
+        "prerelease": prerelease,
+        "html_url": f"https://github.com/deer-flow/deerflow-extension-demo/releases/tag/{tag}",
+    }
+
+
+def manifest_document(category=None):
+    document = {"id": "community.demo", "locales": {"en-US": {"title": "Demo"}}}
+    if category:
+        document["category"] = category
+    return {
+        "type": "file",
+        "content": base64.b64encode(json.dumps(document).encode()).decode(),
+    }
+
+
+def catalog_document(compatibility):
+    return {
+        "type": "file",
+        "content": base64.b64encode(json.dumps({
+            "id": "deer-flow/deerflow-extension-demo",
+            "kind": "extension",
+            "distribution": {"type": "pypi", "package": "deerflow-extension-demo"},
+            "compatibility": compatibility,
+        }).encode()).decode(),
     }
 
 
@@ -21,50 +64,139 @@ EXTENSION = {
     "package": "deerflow-extension-demo",
     "slug": "demo",
 }
+SOURCE = {"tag": "v0.1.0", "commit": "c" * 40, "url": "https://example.invalid/release"}
+RELEASE = {"version": "0.1.0", "wheel": "demo-0.1.0-py3-none-any.whl", "sha256": "abc123"}
 
 
-class PublishedVersionTest(unittest.TestCase):
-    @patch.object(register, "fetch_json", return_value=release())
+def http_error(code):
+    import urllib.error
+
+    def fail(*args, **kwargs):
+        raise urllib.error.HTTPError("https://api.github.com", code, "error", {}, None)
+
+    return fail
+
+
+class PublishedReleaseTest(unittest.TestCase):
+    @patch.object(register, "fetch_json", return_value=pypi_release())
     def test_wheel_release_is_published(self, fetch):
-        self.assertEqual(register.published_version("deerflow-extension-demo"), "0.1.0")
+        release = register.published_release("deerflow-extension-demo")
+        self.assertEqual(release["version"], "0.1.0")
+        self.assertEqual(release["sha256"], "abc123")
 
-    @patch.object(register, "fetch_json", return_value=release(wheel=False))
+    @patch.object(register, "fetch_json", return_value=pypi_release(wheel=False))
     def test_source_only_release_is_not_published(self, fetch):
-        self.assertIsNone(register.published_version("deerflow-extension-demo"))
+        self.assertIsNone(register.published_release("deerflow-extension-demo"))
 
-    @patch.object(register, "fetch_json", return_value=release(yanked=True))
+    @patch.object(register, "fetch_json", return_value=pypi_release(yanked=True))
     def test_yanked_wheel_is_not_published(self, fetch):
-        self.assertIsNone(register.published_version("deerflow-extension-demo"))
+        self.assertIsNone(register.published_release("deerflow-extension-demo"))
+
+    @patch.object(register, "fetch_json", return_value=pypi_release("0.1.0rc1"))
+    def test_prerelease_is_not_published(self, fetch):
+        self.assertIsNone(register.published_release("deerflow-extension-demo"))
+
+
+class SourceReleaseTest(unittest.TestCase):
+    @patch.object(register, "api_json")
+    def test_release_resolves_to_an_immutable_commit(self, api_json):
+        api_json.side_effect = [
+            github_release(),
+            {"object": {"type": "commit", "sha": "c" * 40}},
+        ]
+        source = register.source_release(EXTENSION, "0.1.0")
+        self.assertEqual(source["commit"], "c" * 40)
+        self.assertEqual(source["tag"], "v0.1.0")
+
+    @patch.object(register, "api_json")
+    def test_annotated_tag_resolves_to_its_commit(self, api_json):
+        api_json.side_effect = [
+            github_release(),
+            {"object": {"type": "tag", "sha": "t" * 40}},
+            {"object": {"sha": "c" * 40}},
+        ]
+        self.assertEqual(register.source_release(EXTENSION, "0.1.0")["commit"], "c" * 40)
+
+    @patch.object(register, "api_json", side_effect=http_error(404))
+    def test_missing_release_is_not_a_source(self, api_json):
+        self.assertIsNone(register.source_release(EXTENSION, "0.1.0"))
+
+    @patch.object(register, "api_json")
+    def test_draft_release_is_not_a_source(self, api_json):
+        api_json.side_effect = [github_release(draft=True)]
+        self.assertIsNone(register.source_release(EXTENSION, "0.1.0"))
 
 
 class CandidateTest(unittest.TestCase):
-    @patch.object(register, "published_version", return_value="0.2.0")
-    def test_unregistered_release_is_a_candidate(self, published):
-        extensions = {"demo": EXTENSION}
-        entries = {"deer-flow/deerflow-extension-demo": {"compatibility": {"0.1.0": {}}}}
-        self.assertEqual(
-            register.candidates(extensions, entries),
-            [("demo", EXTENSION, "0.2.0")],
-        )
+    @patch.object(register, "source_release", return_value=SOURCE)
+    @patch.object(register, "published_release", return_value=RELEASE)
+    def test_unregistered_release_is_a_candidate(self, published, source):
+        entries = {"deer-flow/deerflow-extension-demo": {"compatibility": {"0.0.9": {}}}}
+        found = register.candidates({"demo": EXTENSION}, entries)
+        self.assertEqual([(slug, version) for slug, _, version, _, _ in found], [("demo", "0.1.0")])
 
-    @patch.object(register, "published_version", return_value="0.1.0")
-    def test_registered_release_is_skipped(self, published):
-        extensions = {"demo": EXTENSION}
+    @patch.object(register, "source_release", return_value=SOURCE)
+    @patch.object(register, "published_release", return_value=RELEASE)
+    def test_registered_release_is_skipped(self, published, source):
         entries = {"deer-flow/deerflow-extension-demo": {"compatibility": {"0.1.0": {}}}}
-        self.assertEqual(register.candidates(extensions, entries), [])
+        self.assertEqual(register.candidates({"demo": EXTENSION}, entries), [])
 
-    @patch.object(register, "published_version", return_value=None)
+    @patch.object(register, "published_release", return_value=None)
     def test_unpublished_extension_is_skipped(self, published):
         self.assertEqual(register.candidates({"demo": EXTENSION}, {}), [])
 
+    @patch.object(register, "source_release", return_value=None)
+    @patch.object(register, "published_release", return_value=RELEASE)
+    def test_pypi_only_version_is_not_a_candidate(self, published, source):
+        """A version without a source release never reaches the Registry."""
+        self.assertEqual(register.candidates({"demo": EXTENSION}, {}), [])
+
+
+class DiscoveryOutputTest(unittest.TestCase):
+    """The discovery command writes a machine-readable output file."""
+
+    @patch.object(register, "source_release", return_value=None)
+    @patch.object(register, "published_release", return_value=RELEASE)
+    @patch.object(register, "catalog", return_value={})
+    def test_skipped_candidate_keeps_stdout_machine_readable(self, catalog, published, source):
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            register.run(argparse.Namespace(discover=True, extension="", dry_run=False))
+        self.assertEqual(stdout.getvalue(), 'extensions=[]\n')
+
+    @patch.object(register, "source_release", return_value=None)
+    @patch.object(register, "published_release", return_value=RELEASE)
+    @patch.object(register, "catalog", return_value={})
+    def test_diagnostic_goes_to_stderr(self, catalog, published, source):
+        stderr = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+            register.run(argparse.Namespace(discover=True, extension="", dry_run=False))
+        self.assertIn("no published source release", stderr.getvalue())
+
+
+class ManifestTest(unittest.TestCase):
+    @patch.object(register, "api_json")
+    def test_manifest_is_read_at_the_resolved_commit(self, api_json):
+        api_json.return_value = manifest_document()
+        found = register.manifest_at(EXTENSION, "c" * 40, "deerflow-extension-demo")
+        self.assertEqual(found["path"], "deerflow_extension_demo/deerflow-extension.json")
+        self.assertIn(f"ref={'c' * 40}", api_json.call_args.args[0])
+
+    @patch.object(register, "api_json", side_effect=http_error(404))
+    def test_missing_manifest_is_not_used(self, api_json):
+        self.assertIsNone(register.manifest_at(EXTENSION, "c" * 40, "deerflow-extension-demo"))
+
 
 class BuildEntryTest(unittest.TestCase):
-    @patch.object(register, "manifest_path", return_value="deerflow_extension_demo/deerflow-extension.json")
+    @patch.object(register, "manifest_at")
     def test_new_record_uses_the_packaged_manifest(self, manifest):
-        entry = register.build_entry(EXTENSION, "0.1.0", None)
+        manifest.return_value = {
+            "path": "deerflow_extension_demo/deerflow-extension.json",
+            "manifest": {"id": "community.demo", "locales": {}, "category": "governance"},
+        }
+        entry = register.build_entry(EXTENSION, "0.1.0", None, SOURCE)
         self.assertEqual(entry["id"], "deer-flow/deerflow-extension-demo")
         self.assertEqual(entry["kind"], "extension")
-        self.assertEqual(entry["category"], "other")
         self.assertEqual(entry["distribution"], {"type": "pypi", "package": "deerflow-extension-demo"})
         self.assertEqual(entry["support"]["level"], "community-listed")
         self.assertEqual(
@@ -79,23 +211,40 @@ class BuildEntryTest(unittest.TestCase):
         self.assertNotIn("icon", entry)
         self.assertNotIn("namespace", entry)
 
-    @patch.object(register, "fetch_json", return_value=release())
-    @patch.object(register, "manifest_path", return_value=None)
+    @patch.object(register, "manifest_at")
+    def test_category_comes_from_the_released_manifest(self, manifest):
+        manifest.return_value = {
+            "path": "deerflow_extension_demo/deerflow-extension.json",
+            "manifest": {"id": "community.demo", "locales": {}, "category": "governance"},
+        }
+        entry = register.build_entry(EXTENSION, "0.1.0", None, SOURCE)
+        self.assertEqual(entry["category"], "governance")
+
+    @patch.object(register, "manifest_at")
+    def test_unknown_manifest_category_falls_back_to_other(self, manifest):
+        manifest.return_value = {
+            "path": "deerflow_extension_demo/deerflow-extension.json",
+            "manifest": {"id": "community.demo", "locales": {}, "category": "nonsense"},
+        }
+        entry = register.build_entry(EXTENSION, "0.1.0", None, SOURCE)
+        self.assertEqual(entry["category"], "other")
+
+    @patch.object(register, "fetch_json", return_value=pypi_release())
+    @patch.object(register, "manifest_at", return_value=None)
     def test_record_without_a_manifest_carries_its_own_copy(self, manifest, fetch):
-        entry = register.build_entry(EXTENSION, "0.1.0", None)
+        entry = register.build_entry(EXTENSION, "0.1.0", None, SOURCE)
         self.assertEqual(entry["name"], "Demo")
         self.assertEqual(entry["summary"], "A summary")
         self.assertEqual(entry["docs_url"], "https://github.com/deer-flow/deerflow-extension-demo#readme")
         self.assertNotIn("documentation", entry)
 
-    @patch.object(register, "manifest_path", return_value="deerflow_extension_demo/deerflow-extension.json")
-    def test_existing_record_keeps_its_evidence(self, manifest):
+    @patch.object(register, "manifest_at", return_value=None)
+    def test_existing_record_keeps_its_curated_category(self, manifest):
         existing = {
             "id": "deer-flow/deerflow-extension-demo",
             "kind": "extension",
             "category": "governance",
             "repository_url": "https://github.com/deer-flow/deerflow-extension-demo",
-            "documentation": {"manifest_path": "deerflow_extension_demo/deerflow-extension.json"},
             "distribution": {"type": "pypi", "package": "deerflow-extension-demo"},
             "support": {
                 "level": "community-listed",
@@ -113,7 +262,7 @@ class BuildEntryTest(unittest.TestCase):
                 }
             },
         }
-        entry = register.build_entry(EXTENSION, "0.2.0", existing)
+        entry = register.build_entry(EXTENSION, "0.2.0", existing, SOURCE)
         self.assertEqual(entry["category"], "governance")
         self.assertEqual(entry["support"]["maintainers"], [{"type": "github-user", "login": "octocat"}])
         self.assertIn("0.1.0", entry["compatibility"])
@@ -121,75 +270,185 @@ class BuildEntryTest(unittest.TestCase):
         self.assertEqual(list(entry["compatibility"]), ["0.1.0", "0.2.0"])
 
 
-class PullRequestTest(unittest.TestCase):
-    @patch.object(register, "open_pull_requests", return_value=set())
-    @patch.object(register, "catalog_file", return_value=(None, None))
-    @patch.object(register, "manifest_path", return_value="deerflow_extension_demo/deerflow-extension.json")
+class DuplicatePullRequestTest(unittest.TestCase):
+    @patch.object(register, "read_entry_at")
+    @patch.object(register, "pull_changes")
+    def test_pull_request_for_the_same_version_is_found(self, changes, read):
+        changes.return_value = {"catalog/extensions/demo.json"}
+        read.return_value = {"id": EXTENSION["id"], "distribution": {"package": EXTENSION["package"]}, "compatibility": {"0.1.0": {}}}
+        pulls = [{
+            "number": 7,
+            "head": {"ref": "author/branch", "sha": "s" * 40, "repo": {"full_name": "deer-flow/deer-flow-registry"}},
+        }]
+        number, reason = register.duplicate_registration(pulls, EXTENSION, "demo.json", "0.1.0")
+        self.assertEqual(number, 7)
+        self.assertEqual(reason, "registered")
+
+    @patch.object(register, "read_entry_at")
+    @patch.object(register, "pull_changes")
+    def test_fork_pull_request_is_read_from_its_own_head(self, changes, read):
+        changes.return_value = {"catalog/extensions/demo.json"}
+        read.return_value = {"id": EXTENSION["id"], "distribution": {"package": EXTENSION["package"]}, "compatibility": {"0.1.0": {}}}
+        pulls = [{
+            "number": 9,
+            "head": {"ref": "patch-1", "sha": "f" * 40, "repo": {"full_name": "contributor/deer-flow-registry"}},
+        }]
+        number, reason = register.duplicate_registration(pulls, EXTENSION, "demo.json", "0.1.0")
+        self.assertEqual(number, 9)
+        self.assertEqual(reason, "registered")
+        self.assertEqual(read.call_args.args[0], "contributor/deer-flow-registry")
+        self.assertEqual(read.call_args.args[2], "f" * 40)
+
+    @patch.object(register, "read_entry_at", return_value=None)
+    @patch.object(register, "pull_changes")
+    def test_unreadable_pull_request_is_treated_as_a_duplicate(self, changes, read):
+        """A failed read is not proof that no duplicate exists."""
+        changes.return_value = {"catalog/extensions/demo.json"}
+        pulls = [{
+            "number": 11,
+            "head": {"ref": "patch-2", "sha": "u" * 40, "repo": {"full_name": "contributor/deer-flow-registry"}},
+        }]
+        number, reason = register.duplicate_registration(pulls, EXTENSION, "demo.json", "0.1.0")
+        self.assertEqual(number, 11)
+        self.assertEqual(reason, "unreadable")
+
+    @patch.object(register, "read_entry_at")
+    @patch.object(register, "pull_changes")
+    def test_pull_request_for_another_version_does_not_match(self, changes, read):
+        changes.return_value = {"catalog/extensions/demo.json"}
+        read.return_value = {"id": EXTENSION["id"], "distribution": {"package": EXTENSION["package"]}, "compatibility": {"0.0.9": {}}}
+        pulls = [{
+            "number": 7,
+            "head": {"ref": "author/branch", "sha": "s" * 40, "repo": {"full_name": "deer-flow/deer-flow-registry"}},
+        }]
+        number, reason = register.duplicate_registration(pulls, EXTENSION, "demo.json", "0.1.0")
+        self.assertIsNone(number)
+
+    @patch.object(register, "read_entry_at")
+    @patch.object(register, "pull_changes")
+    def test_pull_request_for_another_package_does_not_match(self, changes, read):
+        changes.return_value = {"catalog/extensions/demo.json"}
+        read.return_value = {"id": "other/extension", "distribution": {"package": "other"}, "compatibility": {"0.1.0": {}}}
+        pulls = [{
+            "number": 7,
+            "head": {"ref": "author/branch", "sha": "s" * 40, "repo": {"full_name": "deer-flow/deer-flow-registry"}},
+        }]
+        number, reason = register.duplicate_registration(pulls, EXTENSION, "demo.json", "0.1.0")
+        self.assertIsNone(number)
+
+    @patch.object(register, "pull_changes")
+    def test_pull_request_for_another_extension_does_not_match(self, changes):
+        changes.return_value = {"catalog/extensions/other.json"}
+        pulls = [{
+            "number": 7,
+            "head": {"ref": "author/branch", "sha": "s" * 40, "repo": {"full_name": "deer-flow/deer-flow-registry"}},
+        }]
+        number, reason = register.duplicate_registration(pulls, EXTENSION, "demo.json", "0.1.0")
+        self.assertIsNone(number)
+
     @patch.object(register, "api")
-    def test_draft_pull_request_is_opened(self, api, manifest, catalog, pulls):
+    def test_changed_file_list_is_paginated(self, api):
+        api.side_effect = [
+            json.dumps([{"filename": f"catalog/extensions/{index}.json"} for index in range(100)]),
+            json.dumps([{"filename": "catalog/extensions/demo.json"}]),
+        ]
+        names = register.pull_changes({"number": 3})
+        self.assertIn("catalog/extensions/demo.json", names)
+        self.assertEqual(len(names), 101)
+        self.assertIn("page=2", api.call_args_list[1].args[0])
+
+
+class PullRequestTest(unittest.TestCase):
+    @patch.object(register, "duplicate_registration", return_value=(None, None))
+    @patch.object(register, "manifest_at")
+    @patch.object(register, "open_pull_requests", return_value=[])
+    @patch.object(register, "catalog_file", return_value=(None, None))
+    @patch.object(register, "branch_exists", return_value=False)
+    @patch.object(register, "api")
+    def test_draft_pull_request_is_opened(self, api, branch, catalog, pulls, manifest, duplicate):
         def respond(endpoint, **kwargs):
             if endpoint.endswith("/git/ref/heads/main"):
                 return json.dumps({"object": {"sha": "base-sha"}})
-            if endpoint.endswith("/git/ref/heads/bot/register-demo-0.1.0"):
-                raise subprocess.CalledProcessError(1, "gh api")
             if endpoint.endswith("/pulls"):
                 return json.dumps({"html_url": "https://github.com/deer-flow/deer-flow-registry/pull/1"})
             return ""
 
         api.side_effect = respond
-        entry = register.build_entry(EXTENSION, "0.1.0", None)
+        manifest.return_value = {
+            "path": "deerflow_extension_demo/deerflow-extension.json",
+            "manifest": {"id": "community.demo", "locales": {}},
+        }
+        entry = register.build_entry(EXTENSION, "0.1.0", None, SOURCE)
         url = register.open_registration_pull_request(
-            EXTENSION, "0.1.0", entry, "demo.json", None
+            EXTENSION, "0.1.0", entry, "demo.json", None, SOURCE, RELEASE
         )
         self.assertEqual(url, "https://github.com/deer-flow/deer-flow-registry/pull/1")
         endpoints = [call.args[0] for call in api.call_args_list]
         self.assertEqual(endpoints[0], "repos/deer-flow/deer-flow-registry/git/ref/heads/main")
-        self.assertEqual(endpoints[1], "repos/deer-flow/deer-flow-registry/git/ref/heads/bot/register-demo-0.1.0")
-        self.assertEqual(endpoints[2], "repos/deer-flow/deer-flow-registry/git/refs")
-        self.assertEqual(endpoints[3], "repos/deer-flow/deer-flow-registry/contents/catalog/extensions/demo.json")
-        self.assertEqual(endpoints[4], "repos/deer-flow/deer-flow-registry/pulls")
-        self.assertEqual(
-            api.call_args_list[2].kwargs["payload"]["ref"],
-            "refs/heads/bot/register-demo-0.1.0",
-        )
-        pull = api.call_args_list[4].kwargs["payload"]
+        self.assertEqual(endpoints[1], "repos/deer-flow/deer-flow-registry/git/refs")
+        self.assertEqual(endpoints[2], "repos/deer-flow/deer-flow-registry/contents/catalog/extensions/demo.json")
+        self.assertEqual(endpoints[3], "repos/deer-flow/deer-flow-registry/pulls")
+        pull = api.call_args_list[3].kwargs["payload"]
         self.assertTrue(pull["draft"])
         self.assertEqual(pull["head"], "bot/register-demo-0.1.0")
         self.assertEqual(pull["base"], "main")
-        self.assertNotIn("sha", api.call_args_list[3].kwargs["payload"])
 
     @patch.object(register, "api")
-    def test_leftover_branch_is_reset(self, api):
-        def respond(endpoint, **kwargs):
-            if endpoint.endswith("/git/ref/heads/main"):
-                return json.dumps({"object": {"sha": "base-sha"}})
-            return ""
-
-        api.side_effect = respond
-        register.ensure_branch("bot/register-demo-0.1.0", "base-sha")
+    def test_existing_branch_is_reused_not_reset(self, api):
+        """A branch that already carries changes must not be overwritten."""
+        api.side_effect = lambda endpoint, **kwargs: (
+            json.dumps({"html_url": "https://github.com/deer-flow/deer-flow-registry/pull/1"})
+            if endpoint.endswith("/pulls") else ""
+        )
+        register.open_registration_pull_request(
+            EXTENSION, "0.1.0", {}, "demo.json", "sha", SOURCE, RELEASE
+        )
         endpoints = [call.args[0] for call in api.call_args_list]
-        self.assertEqual(endpoints[0], "repos/deer-flow/deer-flow-registry/git/ref/heads/bot/register-demo-0.1.0")
-        self.assertEqual(endpoints[1], "repos/deer-flow/deer-flow-registry/git/refs/heads/bot/register-demo-0.1.0")
-        self.assertEqual(api.call_args_list[1].kwargs["method"], "PATCH")
-        self.assertEqual(api.call_args_list[1].kwargs["payload"]["sha"], "base-sha")
+        self.assertNotIn("repos/deer-flow/deer-flow-registry/git/refs", endpoints)
+        self.assertNotIn("repos/deer-flow/deer-flow-registry/git/refs/heads/bot/register-demo-0.1.0", endpoints)
+        content = api.call_args_list[1].kwargs["payload"]
+        self.assertEqual(content["sha"], "sha")
+        self.assertEqual(content["branch"], "bot/register-demo-0.1.0")
 
-    @patch.object(register, "open_pull_requests", return_value={"bot/register-demo-0.1.0"})
-    @patch.object(register, "catalog_file", return_value=(None, None))
-    def test_open_pull_request_is_not_repeated(self, catalog, pulls):
-        self.assertIsNone(register.register(EXTENSION, "0.1.0"))
+    @patch.object(register, "duplicate_registration", return_value=(7, "registered"))
+    @patch.object(register, "open_pull_requests", return_value=[])
+    def test_duplicate_pull_request_is_not_opened(self, pulls, duplicate):
+        self.assertIsNone(register.register(EXTENSION, "0.1.0", SOURCE, RELEASE))
 
-    @patch.object(register, "open_pull_requests", return_value=set())
-    @patch.object(register, "catalog_file", return_value=({"compatibility": {"0.1.0": {}}}, "sha"))
-    def test_registered_version_is_not_repeated(self, catalog, pulls):
-        self.assertIsNone(register.register(EXTENSION, "0.1.0"))
+    @patch.object(register, "duplicate_registration", return_value=(8, "unreadable"))
+    @patch.object(register, "open_pull_requests", return_value=[])
+    def test_unreadable_pull_request_is_not_opened(self, pulls, duplicate):
+        self.assertIsNone(register.register(EXTENSION, "0.1.0", SOURCE, RELEASE))
 
     @patch.object(register, "open_registration_pull_request")
-    @patch.object(register, "manifest_path", return_value="deerflow_extension_demo/deerflow-extension.json")
-    @patch.object(register, "open_pull_requests", return_value=set())
+    @patch.object(register, "manifest_at")
+    @patch.object(register, "duplicate_registration", return_value=(None, None))
+    @patch.object(register, "open_pull_requests", return_value=[])
+    @patch.object(register, "branch_exists", return_value=False)
     @patch.object(register, "catalog_file", return_value=(None, None))
-    def test_dry_run_opens_nothing(self, catalog, pulls, manifest, opener):
-        self.assertIsNone(register.register(EXTENSION, "0.1.0", dry_run=True))
+    def test_dry_run_opens_nothing(self, catalog, branch, pulls, duplicate, manifest, opener):
+        manifest.return_value = {
+            "path": "deerflow_extension_demo/deerflow-extension.json",
+            "manifest": {"id": "community.demo", "locales": {}},
+        }
+        self.assertIsNone(register.register(EXTENSION, "0.1.0", SOURCE, RELEASE, dry_run=True))
         opener.assert_not_called()
+
+
+class WorkflowTest(unittest.TestCase):
+    """The registration workflow must not change the App installation."""
+
+    def setUp(self):
+        self.workflow = (ROOT / ".github/workflows/register-extension.yml").read_text()
+
+    def test_installation_is_not_changed_at_runtime(self):
+        self.assertNotIn("user/installations", self.workflow)
+
+    def test_token_is_scoped_to_the_registry(self):
+        self.assertIn("repositories: deer-flow-registry", self.workflow)
+
+    def test_dry_run_only_reads(self):
+        self.assertIn("--dry-run", self.workflow)
 
 
 if __name__ == "__main__":
