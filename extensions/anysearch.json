@@ -1,0 +1,8 @@
+{
+  "repository": "deerflow-extension-anysearch",
+  "host_ref": "v2.2.0",
+  "template": "python",
+  "copyright_holder": "DeerFlow Authors",
+  "copyright_year": 2026,
+  "license": "MIT"
+}

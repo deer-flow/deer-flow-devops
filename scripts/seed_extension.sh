@@ -71,6 +71,12 @@ for workflow in ci release; do
         -e "s#host_ref: v2.2.0#host_ref: $HOST_REF#g" \
         "$script_dir/../template/extension-$workflow.yml" > "$destination"
 done
+
+if [[ -e .github/CODEOWNERS ]]; then
+    echo "Source already provides .github/CODEOWNERS"
+    exit 1
+fi
+printf '* %s\n' "${CODEOWNERS:?Code owners required}" > .github/CODEOWNERS
 git add -A
 if [[ "${EXTENSION_TEMPLATE:-}" == python ]]; then
     title="Initialize extension repository"
@@ -80,4 +86,4 @@ fi
 git commit -m "$title"
 git push -u origin "$branch"
 gh pr create --draft --repo "$target_repo" --base main --head "$branch" \
-    --title "$title" --body 'Review the extension source, integration checks, license and release configuration.'
+    --title "$title" --body 'Review the extension source, integration checks, license, code owners and release configuration.'

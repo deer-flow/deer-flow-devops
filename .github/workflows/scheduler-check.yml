@@ -1,0 +1,29 @@
+name: Cloudflare scheduler checks
+
+on:
+  pull_request:
+    paths:
+      - 'scheduler/**'
+      - '.github/workflows/scheduler-check.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scheduler/**'
+      - '.github/workflows/scheduler-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Run offline scheduler tests
+        run: node --test scheduler/worker.test.mjs

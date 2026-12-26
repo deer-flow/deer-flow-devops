@@ -1,0 +1,45 @@
+name: Poll upstream extension proposals
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
+
+permissions: {}
+
+concurrency:
+  group: poll-upstream-proposals
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    if: github.repository == 'deer-flow/deer-flow-devops' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      issues: ${{ steps.poll.outputs.issues }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: poll
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m scripts.poll_upstream_proposals >> "$GITHUB_OUTPUT"
+
+  provision:
+    needs: discover
+    if: needs.discover.outputs.issues != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        issue: ${{ fromJSON(needs.discover.outputs.issues) }}
+    uses: ./.github/workflows/track-upstream-proposals.yml
+    with:
+      issue: ${{ matrix.issue }}
+      require_review: true
+    secrets:
+      PROVISIONING_APP_PRIVATE_KEY: ${{ secrets.PROVISIONING_APP_PRIVATE_KEY }}

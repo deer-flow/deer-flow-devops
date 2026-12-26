@@ -1,4 +1,4 @@
-"""Generate a repository declaration and Seed manifest for maintainer review."""
+"""Generate provisioning files. --issue alone pushes a branch and opens a draft PR."""
 
 import argparse
 import datetime
@@ -12,21 +12,35 @@ from string import Template
 
 ROOT = Path(__file__).resolve().parents[1]
 SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+HOSTING_REQUEST = "Yes, I would like a repository under deer-flow"
+PROVISION_APPROVAL_LABEL = "extension:provision-approved"
 
 
-def proposal(value):
+def proposal_fields(issue):
+    body = (issue.get("body") or "").replace("\r\n", "\n")
+    parts = re.split(r"^### (.+)$", body, flags=re.MULTILINE)
+    return dict(zip(parts[1::2], parts[2::2]))
+
+
+def reviewed(issue):
+    return issue.get("state") == "open" and "pull_request" not in issue and any(
+        label["name"] == PROVISION_APPROVAL_LABEL for label in issue.get("labels", [])
+    )
+
+
+def proposal(value, require_review=False):
     match = re.fullmatch(
         r"(?:https://github.com/bytedance/deer-flow/issues/)?([1-9][0-9]*)/?", value
     )
     if not match:
         raise ValueError("Expected a bytedance/deer-flow issue URL or number")
     number = match.group(1)
-    body = subprocess.check_output(
-        ["gh", "api", f"repos/bytedance/deer-flow/issues/{number}", "--jq", ".body"],
-        text=True,
-    )
-    parts = re.split(r"^### (.+)$", body, flags=re.MULTILINE)
-    fields = dict(zip(parts[1::2], parts[2::2]))
+    issue = json.loads(api(f"repos/{UPSTREAM}/issues/{number}"))
+    if "pull_request" in issue:
+        raise ValueError("Expected a proposal issue")
+    if require_review and not reviewed(issue):
+        return None
+    fields = proposal_fields(issue)
     name = fields.get("Extension name", "").strip()
     package = re.search(rf"\bdeerflow-extension-({SLUG})\b", name)
     slug = package.group(1) if package else name
@@ -38,7 +52,28 @@ def proposal(value):
             re.ASCII,
         )
     )
-    return slug, description, next(iter(links)) if len(links) == 1 else None, number
+    hosting = fields.get("Repository hosting", "").strip()
+    return (
+        slug, description, links, number, hosting, issue["user"]["login"],
+        fields.get("Repository description"),
+    )
+
+
+def select_description(summary, repository_description, *, truncate_legacy=False):
+    if repository_description is not None:
+        description = repository_description.strip()
+        if (
+            not description or description == "_No response_"
+            or len(description) > 350 or not description.isprintable()
+        ):
+            raise ValueError(
+                "Repository description must contain 1–350 printable characters "
+                "on a single line"
+            )
+        return description
+    if truncate_legacy and len(summary) > 350:
+        return summary[:349].rstrip() + "…"
+    return summary
 
 
 def accounts(logins):
@@ -82,8 +117,7 @@ def terraform(args, slug, description):
     )
 
 
-def generate(args):
-    name, summary, repo, number = proposal(args.issue) if args.issue else (None,) * 4
+def generate(args, name, summary, repo, number):
     slug = args.id or name or ""
     if not re.fullmatch(SLUG, slug) or len("deerflow-extension-" + slug) > 100:
         raise ValueError("Supply a valid lowercase, dash-separated extension ID")
@@ -137,7 +171,7 @@ def generate(args):
         )
     if args.dry_run:
         print(config, content, sep="\n")
-        return
+        return slug
     created = []
     try:
         for path, data in ((ROOT / declaration, config), (ROOT / seed, content)):
@@ -148,7 +182,167 @@ def generate(args):
         for path in created:
             path.unlink(missing_ok=True)
         raise
-    print(f"Review {declaration} and {seed} before opening a pull request.")
+    if not args.draft:
+        print(f"Review {declaration} and {seed} before opening a pull request.")
+    return slug
+
+
+UPSTREAM = "bytedance/deer-flow"
+DOWNSTREAM = "deer-flow/deer-flow-devops"
+UPSTREAM_LINK = re.compile(r"github\.com/bytedance/deer-flow/issues/(\d+)")
+
+
+def api(endpoint):
+    return subprocess.check_output(["gh", "api", endpoint], text=True)
+
+
+def records(repo):
+    page = 1
+    while True:
+        batch = json.loads(
+            api(f"repos/{repo}/issues?state=all&per_page=100&page={page}")
+        )
+        yield from batch
+        if len(batch) < 100:
+            return
+        page += 1
+
+
+def already_declared(number):
+    for path in sorted((ROOT / "terraform").glob("*.tf")):
+        text = path.read_text(encoding="utf-8")
+        if f"# Proposal: https://github.com/{UPSTREAM}/issues/{number}" in text.splitlines():
+            return path.name
+    return None
+
+
+def pr_title(slug, number):
+    return f"Provision the {slug} extension from upstream proposal #{number}"
+
+
+def pr_body(number, url, author, maintainers, host_ref, seed, check):
+    return (
+        f"Draft generated from [proposal #{number}]({url}) by @{author}.\n\n"
+        f"{seed}\n"
+        f"- Targets DeerFlow `{host_ref}` for the host compatibility check.\n"
+        f"- Proposes Maintain access for @{author}. Team "
+        f"maintainers: {', '.join(maintainers)}.\n"
+        f"- Generates `terraform/<id>.tf` and `extensions/<id>.json` with "
+        f"`scripts/provision_extension.py --issue {number}`.\n\n"
+        "## Reviewer checklist\n\n"
+        "- [ ] The community has agreed on hosting in the proposal.\n"
+        "- [ ] Repository and distribution names match the proposal.\n"
+        "- [ ] Maintainer and collaborator logins are correct.\n"
+        f"{check}\n"
+        "- [ ] The host ref is a supported DeerFlow version.\n\n"
+        "Nothing is applied until this draft is reviewed and merged."
+    )
+
+
+
+def run(args):
+    if args.issue:
+        data = proposal(args.issue, args.require_review)
+        if data is None:
+            print(f"Skipping proposal without an open issue and {PROVISION_APPROVAL_LABEL} label.")
+            return
+        name, summary, links, number, hosting, author, repository_description = data
+    else:
+        name = summary = number = repository_description = None
+        links = set()
+    source = next(iter(links)) if len(links) == 1 else None
+    if not args.draft:
+        if not args.maintainer or not args.host_ref:
+            raise ValueError("Manual generation requires --maintainer and --host-ref")
+        if not args.description:
+            summary = select_description(summary, repository_description)
+        generate(args, name, summary, source, number)
+        return
+
+    if hosting != HOSTING_REQUEST:
+        print(f"Proposal #{number} did not select deer-flow hosting. Skipping.")
+        return
+    url = f"https://github.com/{UPSTREAM}/issues/{number}"
+    if not args.force:
+        declaration = already_declared(number)
+        if declaration:
+            print(
+                f"Proposal #{number} is already declared in {declaration}; "
+                "nothing to do."
+            )
+            return
+        existing = sorted(
+            {
+                record["number"]
+                for record in records(DOWNSTREAM)
+                if number in UPSTREAM_LINK.findall(record.get("body") or "")
+            }
+        )
+        if existing:
+            print(
+                f"Proposal #{number} is already referenced by "
+                + ", ".join(f"#{n}" for n in existing)
+                + "; nothing to do."
+            )
+            return
+    summary = select_description(summary, repository_description, truncate_legacy=True)
+    args.maintainer = args.maintainer or ["zhfeng"]
+    if author.lower() not in accounts(args.maintainer):
+        args.collaborator.append(author)
+    args.host_ref = args.host_ref or json.loads(
+        api(f"repos/{UPSTREAM}/releases/latest")
+    )["tag_name"]
+    if source:
+        if not re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", source):
+            raise ValueError("Invalid source repository")
+        head = json.loads(api(f"repos/{source}/commits/HEAD"))["sha"]
+        args.source = source
+        args.source_ref = head
+        seed = (
+            f"- Imports `{source}` at provisional commit `{head}` (default "
+            "branch head; replace with the commit agreed with the author)."
+        )
+        check = (
+            "- [ ] The source commit is the one agreed with the author "
+            "(the provisional default branch head must be replaced)."
+        )
+    elif not links:
+        args.template = "python"
+        args.license = "MIT"
+        args.copyright_holder = author
+        seed = "- Seeds the MIT Python starter; the proposal links no prototype."
+        check = "- [ ] License and copyright holder are correct for a starter."
+    else:
+        sys.exit(
+            f"Proposal #{number} links multiple source repositories "
+            f"({', '.join(links)}); open the provisioning pull request manually."
+        )
+    if not args.dry_run:
+        status = subprocess.check_output(
+            ["git", "status", "--porcelain"], cwd=ROOT, text=True
+        )
+        if status.strip():
+            raise ValueError("Run draft provisioning from a clean checkout")
+    slug = generate(args, name, summary, source, number)
+    branch = f"proposal-{number}-{slug}"
+    title = pr_title(slug, number)
+    body = pr_body(number, url, author, args.maintainer, args.host_ref, seed, check)
+    if args.dry_run:
+        print(f"[dry-run] draft PR from {branch}\n{title}\n\n{body}")
+        return
+
+    def execute(*command):
+        subprocess.run(command, cwd=ROOT, check=True)
+
+    execute("git", "checkout", "-b", branch)
+    paths = [f"terraform/{slug}.tf", f"extensions/{slug}.json"]
+    execute("git", "add", "--", *paths)
+    execute("git", "commit", "-m", title, "-m", f"Proposal: {url}", "--", *paths)
+    execute("git", "push", "origin", branch)
+    execute(
+        "gh", "pr", "create", "--draft", "--repo", DOWNSTREAM,
+        "--base", "main", "--head", branch, "--title", title, "--body", body,
+    )
 
 
 if __name__ == "__main__":
@@ -161,7 +355,6 @@ if __name__ == "__main__":
     parser.add_argument(
         "--maintainer",
         action="append",
-        required=True,
         help="Team maintainer (repeatable)",
     )
     parser.add_argument(
@@ -171,7 +364,7 @@ if __name__ == "__main__":
         help="Outside maintainer (repeatable)",
     )
     parser.add_argument(
-        "--host-ref", required=True, help="DeerFlow version or commit for CI"
+        "--host-ref", help="DeerFlow version or commit for CI"
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--source", help="Source owner/repo, overriding the proposal")
@@ -182,7 +375,24 @@ if __name__ == "__main__":
     parser.add_argument("--copyright-holder")
     parser.add_argument("--copyright-year", type=int)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--draft", action="store_true", help="Open a draft PR")
+    parser.add_argument("--force", action="store_true", help="Preview duplicates")
+    parser.add_argument("--require-review", action="store_true",
+                        help=f"Require an open issue with the {PROVISION_APPROVAL_LABEL} label")
+    args = parser.parse_args()
+    if args.require_review and not args.issue:
+        parser.error("--require-review requires --issue")
+    manual = any(value is not None for value in (
+        args.id, args.description, args.source, args.source_ref, args.source_path,
+        args.template, args.license, args.copyright_holder, args.copyright_year,
+    )) or bool(args.collaborator)
+    if args.draft and (manual or not args.issue):
+        parser.error("--draft requires --issue and automatic seed selection")
+    if args.issue and not manual and not (args.maintainer or args.host_ref):
+        args.draft = True
+    if args.force and not (args.draft and args.dry_run):
+        parser.error("--force is only available for draft previews")
     try:
-        generate(parser.parse_args())
+        run(args)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))

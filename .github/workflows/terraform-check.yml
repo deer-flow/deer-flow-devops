@@ -7,8 +7,16 @@ on:
       - 'terraform/**'
       - 'extensions/**'
       - 'scripts/check_extensions.py'
+      - 'scripts/wait_for_terraform_apply.py'
+      - 'tests/test_wait_for_terraform_apply.py'
       - 'scripts/resolve_extension.py'
       - 'scripts/provision_extension.py'
+      - 'tests/test_provision_extension.py'
+      - 'scripts/poll_upstream_proposals.py'
+      - 'tests/test_poll_upstream_proposals.py'
+      - '.github/workflows/poll-upstream-proposals.yml'
+      - '.github/workflows/track-upstream-proposals.yml'
+      - 'scripts/codeowners.py'
       - 'template/extension.tf.tmpl'
       - '.github/workflows/terraform-check.yml'
   workflow_dispatch:
@@ -30,6 +38,7 @@ jobs:
           persist-credentials: false
       - run: python3 -m pip install python-hcl2==7.3.1
       - run: python3 scripts/check_extensions.py
+      - run: python3 -B -m unittest discover -s tests
 
   terraform:
     name: Terraform format and validation
@@ -54,5 +63,6 @@ jobs:
           python3 scripts/provision_extension.py "ci-fixture-$GITHUB_RUN_ID" \
             --description "Temporary CI example" --maintainer alice --collaborator bob \
             --host-ref main --template python --license MIT --copyright-holder Example
+          python3 scripts/codeowners.py "ci-fixture-$GITHUB_RUN_ID" >/dev/null
           terraform -chdir=terraform fmt -check -diff -recursive
           terraform -chdir=terraform validate -no-color

@@ -1,0 +1,9 @@
+{
+  "repository": "deerflow-extension-boost",
+  "host_ref": "v2.2.0",
+  "source": {
+    "repository": "jiuyueQ/deerflow-extension-boost",
+    "ref": "d63cb3a98f7744283d599362953c6ea7d0270a99",
+    "path": "."
+  }
+}
