@@ -9,6 +9,11 @@ import tomllib
 from pathlib import Path
 from urllib.parse import quote
 
+try:
+    from .host_policy import policy_from_values
+except ImportError:
+    from host_policy import policy_from_values
+
 
 REPO = 'repos/bytedance/deer-flow'
 SHA = re.compile(r'[0-9a-f]{40}')
@@ -31,7 +36,7 @@ def resolve(ref, fetch):
     return sha
 
 
-def version_change(repo, base, candidate):
+def version_change(repo, base, candidate, *, force=False):
     """Compare git trees, not the checked-out branch's previous commit."""
     def read(ref, allow_absent=False):
         if not SHA.fullmatch(ref):
@@ -49,7 +54,7 @@ def version_change(repo, base, candidate):
 
     old = read(base, allow_absent=True)
     new = read(candidate)
-    return None if old == new else (old, new)
+    return None if old == new and not force else (old, new)
 
 
 def plan(baseline, *, required_stable_refs=(), fetch=github):
@@ -73,7 +78,7 @@ def plan(baseline, *, required_stable_refs=(), fetch=github):
     add('latest-stable', resolve(tag, fetch), False)
     add('current-main', resolve('main', fetch), False)
     for ref in dict.fromkeys(required_stable_refs):
-        add('required-' + ref, resolve(ref, fetch), True)
+        add('required-' + ref.replace('.', '-'), resolve(ref, fetch), True)
     return {'include': include}
 
 
@@ -84,8 +89,11 @@ def main():
     parser.add_argument('--extension', type=Path, required=True)
     parser.add_argument('--base', required=True)
     parser.add_argument('--candidate', required=True)
+    parser.add_argument("--force-candidate", action="store_true")
     args = parser.parse_args()
-    change = version_change(args.extension, args.base, args.candidate)
+    # Invalid or missing declarations must block even when the version is unchanged.
+    policy_from_values(args.host_ref, args.required_stable_refs.split())
+    change = version_change(args.extension, args.base, args.candidate, force=args.force_candidate)
     if change is None:
         print('changed=false')
         return

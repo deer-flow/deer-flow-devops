@@ -15,6 +15,14 @@ on:
         description: Space-separated exact stable host tags explicitly supported by this extension
         type: string
         default: ''
+      release_check:
+        description: Run the declared optional extension release check
+        type: boolean
+        default: false
+      force_candidate:
+        description: Force verification of the reviewed main or tag tree for release evidence
+        type: boolean
+        default: false
       test_path:
         description: Pytest target relative to staged extension tests
         type: string
@@ -42,6 +50,8 @@ jobs:
       changed: ${{ steps.plan.outputs.changed }}
       version: ${{ steps.plan.outputs.version }}
       matrix: ${{ steps.plan.outputs.matrix }}
+      source_sha: ${{ steps.plan.outputs.source_sha }}
+      source_tree: ${{ steps.plan.outputs.source_tree }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -63,34 +73,75 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE_REF: ${{ inputs.base_ref || github.event.pull_request.base.sha }}
+          BASE_REF: ${{ inputs.base_ref || github.event.pull_request.base.sha || github.event.before || github.sha }}
+          FORCE_CANDIDATE: ${{ inputs.force_candidate }}
           CANDIDATE_REF: ${{ inputs.source_ref || github.sha }}
           HOST_REF: ${{ inputs.host_ref }}
           REQUIRED_STABLE_REFS: ${{ inputs.required_stable_refs }}
           DEVOPS_REF: ${{ inputs.devops_ref }}
+          RELEASE_CHECK: ${{ inputs.release_check }}
+          SOURCE_REPOSITORY_OVERRIDE: ${{ inputs.source_repository }}
         run: |
           test "$(git -C version-tools rev-parse HEAD)" = "$DEVOPS_REF"
           test "$(git -C extension rev-parse HEAD)" = "$CANDIDATE_REF"
+          # Legacy external fixture repositories predate the shared declaration.
+          # All normal callers must agree with the reviewed source tree.
+          if [[ -f extension/.github/deerflow-compatibility.toml || -z "$SOURCE_REPOSITORY_OVERRIDE" || "$GITHUB_REPOSITORY" != deer-flow/deer-flow-devops || "$RELEASE_CHECK" == true ]]; then
+            python3 - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'version-tools')
+          from scripts.host_policy import read_policy, policy_from_values
+          policy = read_policy(Path('extension/.github/deerflow-compatibility.toml'))
+          if policy != policy_from_values(os.environ['HOST_REF'], os.environ['REQUIRED_STABLE_REFS'].split(), os.environ['RELEASE_CHECK'] == 'true'):
+              raise ValueError('Candidate inputs differ from the reviewed host policy')
+          PY
+          fi
+          echo "source_sha=$CANDIDATE_REF" >> "$GITHUB_OUTPUT"
+          echo "source_tree=$(git -C extension rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+          force=()
+          if [[ "$FORCE_CANDIDATE" == true ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]]; then
+              :
+            elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
+              test "$(git -C extension rev-parse HEAD)" = "$(git -C extension rev-parse "${GITHUB_SHA}^{commit}")"
+              git -C extension merge-base --is-ancestor HEAD origin/main
+            else
+              echo "Forced candidate verification requires main or a reviewed release tag." >&2
+              exit 1
+            fi
+            BASE_REF="$CANDIDATE_REF"
+            force+=(--force-candidate)
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main && "$BASE_REF" == 0000000000000000000000000000000000000000 ]]; then
+            BASE_REF="$CANDIDATE_REF"
+            force+=(--force-candidate)
+          fi
           python3 version-tools/scripts/plan_version_hosts.py \
             --host-ref "$HOST_REF" --required-stable-refs "$REQUIRED_STABLE_REFS" \
-            --extension extension --base "$BASE_REF" --candidate "$CANDIDATE_REF" >> "$GITHUB_OUTPUT"
+            --extension extension --base "$BASE_REF" --candidate "$CANDIDATE_REF" "${force[@]}" >> "$GITHUB_OUTPUT"
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         if: steps.plan.outputs.changed == 'true'
         with:
           version: '0.11.1'
-      - name: Build candidate wheel once
+      - name: Build candidate sdist and wheel once
         if: steps.plan.outputs.changed == 'true'
         working-directory: extension
-        run: uv build --wheel --out-dir ../dist
+        run: uv build --out-dir ../dist # builds sdist, then builds the wheel from that sdist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.plan.outputs.changed == 'true'
         with:
-          name: version-candidate-wheel
+          name: version-candidate-wheel-${{ github.run_attempt }}
           path: dist/*.whl
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.plan.outputs.changed == 'true'
+        with:
+          name: version-candidate-sdist-${{ github.run_attempt }}
+          path: dist/*.tar.gz
           if-no-files-found: error
       - name: Explain no version change
         if: steps.plan.outputs.changed == 'false'
-        run: echo 'No project.version change relative to the PR base; ordinary integration CI still runs.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'No project.version change relative to the event base; ordinary integration CI still runs.' >> "$GITHUB_STEP_SUMMARY"
 
   compatibility:
     needs: candidate
@@ -101,9 +152,11 @@ jobs:
     uses: ./.github/workflows/extension-reusable-candidate-check.yml
     with:
       host_ref: ${{ matrix.host_ref }}
+      devops_ref: ${{ inputs.devops_ref }}
       required: ${{ matrix.required }}
+      release_check: ${{ inputs.release_check }}
       label: ${{ matrix.label }}
-      artifact_name: version-candidate-wheel
+      artifact_name: version-candidate-wheel-${{ github.run_attempt }}
       candidate_version: ${{ needs.candidate.outputs.version }}
       source_repository: ${{ inputs.source_repository || github.repository }}
       source_ref: ${{ inputs.source_ref || github.sha }}
@@ -137,3 +190,52 @@ jobs:
               exit 1
               ;;
           esac
+      - name: Check out trusted evidence tools
+        if: needs.candidate.outputs.changed == 'true'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: deer-flow/deer-flow-devops
+          ref: ${{ inputs.devops_ref }}
+          path: version-tools
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        if: needs.candidate.outputs.changed == 'true'
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.candidate.outputs.changed == 'true'
+        with:
+          name: version-candidate-wheel-${{ github.run_attempt }}
+          path: candidate-wheel
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.candidate.outputs.changed == 'true'
+        with:
+          name: version-candidate-sdist-${{ github.run_attempt }}
+          path: candidate-sdist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.candidate.outputs.changed == 'true'
+        with:
+          pattern: candidate-compatibility-*-${{ github.run_attempt }}
+          path: candidate-receipts
+      - name: Seal reviewed release candidate evidence
+        if: needs.candidate.outputs.changed == 'true'
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.source_repository || github.repository }}
+          SOURCE_SHA: ${{ needs.candidate.outputs.source_sha }}
+          SOURCE_TREE: ${{ needs.candidate.outputs.source_tree }}
+          CANDIDATE_VERSION: ${{ needs.candidate.outputs.version }}
+          MATRIX: ${{ needs.candidate.outputs.matrix }}
+          DEVOPS_REF: ${{ inputs.devops_ref }}
+          BASELINE_REF: ${{ inputs.host_ref }}
+          REQUIRED_STABLE_REFS: ${{ inputs.required_stable_refs }}
+          RELEASE_CHECK: ${{ inputs.release_check }}
+        run: |
+          test "$(git -C version-tools rev-parse HEAD)" = "$DEVOPS_REF"
+          python3 version-tools/scripts/release_candidate.py seal \
+            --wheels candidate-wheel --sdists candidate-sdist --receipts candidate-receipts --output release-candidate.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: needs.candidate.outputs.changed == 'true'
+        with:
+          name: candidate-release-evidence-${{ github.run_attempt }}
+          path: release-candidate.json
+          if-no-files-found: error

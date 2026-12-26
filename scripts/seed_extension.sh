@@ -61,6 +61,14 @@ PY
 fi
 
 mkdir -p .github/workflows
+policy=".github/deerflow-compatibility.toml"
+if [[ -e "$policy" ]]; then
+    echo "Source already provides $policy; review the host declaration before importing."
+    exit 1
+fi
+sed -e "s#host_ref = \"v2.2.0\"#host_ref = \"$HOST_REF\"#g" \
+    "$script_dir/../template/extension-host-policy.toml" > "$policy"
+python3 "$script_dir/host_policy.py" "$policy"
 for workflow in ci release; do
     destination=".github/workflows/$workflow.yml"
     if [[ -e "$destination" ]]; then
@@ -68,7 +76,6 @@ for workflow in ci release; do
         exit 1
     fi
     sed -e "s/PINNED_DEVOPS_COMMIT/$devops_commit/g" \
-        -e "s#host_ref: v2.2.0#host_ref: $HOST_REF#g" \
         "$script_dir/../template/extension-$workflow.yml" > "$destination"
 done
 
