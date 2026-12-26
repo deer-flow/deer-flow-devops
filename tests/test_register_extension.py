@@ -435,6 +435,70 @@ class PullRequestTest(unittest.TestCase):
         opener.assert_not_called()
 
 
+class MaintainerNotificationTest(unittest.TestCase):
+    def test_first_registration_uses_reviewed_provisioning_contacts(self):
+        skill = {"slug": "skill-review"}
+        self.assertEqual(
+            register.registration_maintainers(skill, {}),
+            ["zhfeng", "shaojunying"],
+        )
+        self.assertEqual(
+            register.registration_maintainers({"slug": "vicevox"}, {}),
+            ["zhfeng", "zhom"],
+        )
+
+    @patch.object(register, "provisioned_maintainers")
+    def test_registered_maintainers_take_precedence_and_are_deduplicated(self, fallback):
+        entry = {"support": {"maintainers": [
+            {"type": "github-user", "login": "octocat"},
+            {"type": "github-user", "login": "OctoCat"},
+            {"type": "github-user", "login": "bad @mention"},
+            {"type": "github-team", "login": "other/team"},
+        ]}}
+        self.assertEqual(register.registration_maintainers(EXTENSION, entry), ["octocat"])
+        fallback.assert_not_called()
+
+    def test_unknown_or_invalid_extension_is_not_guessed(self):
+        for slug in ["demo", "../skill-review"]:
+            self.assertEqual(register.registration_maintainers({"slug": slug}, {}), [])
+
+    @patch.object(register, "provisioned_maintainers", return_value=["zhfeng", "shaojunying"])
+    @patch.object(register, "api")
+    @patch.object(register, "branch_exists", return_value=True)
+    def test_draft_mentions_maintainers_without_changing_catalog(self, branch, api, fallback):
+        api.side_effect = lambda endpoint, **kwargs: (
+            json.dumps({"html_url": "https://github.com/deer-flow/deer-flow-registry/pull/1"})
+            if endpoint.endswith("/pulls") else ""
+        )
+        entry = {"compatibility": {"0.1.0": {}}}
+        register.open_registration_pull_request(EXTENSION, "0.1.0", entry, "demo.json", None, SOURCE, RELEASE)
+        pull = api.call_args_list[-1].kwargs["payload"]
+        self.assertIn("@zhfeng @shaojunying", pull["body"])
+        self.assertIn("Please review", pull["body"])
+        self.assertTrue(pull["draft"])
+        self.assertEqual(entry, {"compatibility": {"0.1.0": {}}})
+        content = api.call_args_list[-2].kwargs["payload"]["content"]
+        self.assertEqual(json.loads(base64.b64decode(content)), entry)
+
+    def test_checklist_distinguishes_verified_hosts_from_claimed_range(self):
+        body = register.pull_body(EXTENSION, "0.1.0", "demo.json", None, SOURCE, RELEASE)
+        self.assertIn(
+            "- [ ] Check that `verified_hosts` matches the passing host rows in the "
+            "Extension Compatibility Report for this package version.",
+            body,
+        )
+        self.assertIn(
+            "- [ ] Leave `requires_deerflow` unset unless a host version range is explicitly supported.",
+            body,
+        )
+        self.assertNotIn("`requires_deerflow` reflects the hosts the extension claims", body)
+
+    def test_no_mentions_when_no_maintainer_is_known(self):
+        body = register.pull_body(EXTENSION, "0.1.0", "demo.json", None, SOURCE, RELEASE, [])
+        self.assertNotIn("@", body)
+        self.assertNotIn("Please review", body)
+
+
 class WorkflowTest(unittest.TestCase):
     """The registration workflow must not change the App installation."""
 

@@ -24,6 +24,11 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+if __package__:
+    from .codeowners import owners
+else:
+    from codeowners import owners
+
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = "deer-flow/deer-flow-registry"
 UPSTREAM = "deer-flow"
@@ -328,7 +333,50 @@ def pull_title(extension, version, existing_file):
     return f"List {extension['package']} in the extension catalog"
 
 
-def pull_body(extension, version, filename, existing_file, source, release):
+def valid_maintainer_logins(values):
+    """Return unique literal GitHub user logins, never arbitrary mentions."""
+    seen = set()
+    result = []
+    for value in values:
+        if not isinstance(value, str) or not re.fullmatch(
+            r"[a-zA-Z0-9](?:-?[a-zA-Z0-9])*", value
+        ) or len(value) > 39:
+            continue
+        if value.lower() not in seen:
+            seen.add(value.lower())
+            result.append(value)
+    return result
+
+
+def provisioned_maintainers(extension):
+    """Read individuals from the reviewed Terraform, using the Seed CODEOWNERS resolver."""
+    slug = extension.get("slug", "")
+    if not isinstance(slug, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
+        return []
+    path = ROOT / "terraform" / f"{slug}.tf"
+    try:
+        refs = owners(slug, path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        print(f"Cannot resolve provisioned maintainers for {slug}: {type(error).__name__}", file=sys.stderr)
+        return []
+    # The first reference is the organization team; notify individuals only.
+    return valid_maintainer_logins(ref[1:] for ref in refs if ref.startswith("@") and "/" not in ref)
+
+
+def registration_maintainers(extension, entry):
+    """Prefer curated Registry contacts; fall back to reviewed provisioning records."""
+    support = entry.get("support")
+    records = support.get("maintainers", []) if isinstance(support, dict) else []
+    if not isinstance(records, list):
+        records = []
+    logins = valid_maintainer_logins(
+        record.get("login") for record in records
+        if isinstance(record, dict) and record.get("type") == "github-user"
+    )
+    return logins or provisioned_maintainers(extension)
+
+
+def pull_body(extension, version, filename, existing_file, source, release, maintainers=()):
     pypi = f"https://pypi.org/project/{extension['package']}/{version}/"
     artifact = f"`{release['wheel']}`"
     if release["sha256"]:
@@ -344,6 +392,12 @@ def pull_body(extension, version, filename, existing_file, source, release):
             f"Adds `{CATALOG_DIRECTORY}/{filename}` for the published "
             f"{extension['package']} release."
         )
+    mentions = " ".join(f"@{login}" for login in valid_maintainer_logins(maintainers))
+    notification = (
+        f"{mentions} Please review this automated registration, verify the compatibility "
+        "evidence and confirm the catalog metadata when the checks finish.\n\n"
+        if mentions else ""
+    )
     return (
         f"Draft generated from the published release of `{extension['package']}`.\n\n"
         f"- Release: [{source['tag']}]({source['url']})\n"
@@ -351,15 +405,19 @@ def pull_body(extension, version, filename, existing_file, source, release):
         f"- PyPI: [{version}]({pypi}) — {artifact}\n"
         f"- Repository: https://github.com/{extension['id']}\n\n"
         f"{change}\n\n"
+        f"{notification}"
         "The Registry compatibility CI tests the published wheel against the "
         "latest formal DeerFlow release and current main, and records the "
-        "verified hosts in this pull request. Nothing is listed in the "
-        "Marketplace until a maintainer merges it.\n\n"
+        "verified hosts in this pull request. The Registry source record does not "
+        "change until a maintainer merges it.\n\n"
         "## Reviewer checklist\n\n"
         "- [ ] The package name and version match the published release.\n"
         "- [ ] The category is correct.\n"
         "- [ ] The maintainers are listed under `support.maintainers`.\n"
-        "- [ ] `requires_deerflow` reflects the hosts the extension claims.\n"
+        "- [ ] Check that `verified_hosts` matches the passing host rows in the "
+        "Extension Compatibility Report for this package version.\n"
+        "- [ ] Leave `requires_deerflow` unset unless a host version range is "
+        "explicitly supported.\n"
         "- [ ] The documentation manifest path is correct.\n"
     )
 
@@ -385,7 +443,8 @@ def open_registration_pull_request(extension, version, entry, filename, existing
         payload["sha"] = existing_sha
     api(f"repos/{REGISTRY}/contents/{CATALOG_DIRECTORY}/{filename}", method="PUT", payload=payload)
     title = pull_title(extension, version, existing_sha)
-    body = pull_body(extension, version, filename, existing_sha, source, release)
+    body = pull_body(extension, version, filename, existing_sha, source, release,
+                     registration_maintainers(extension, entry))
     pull = json.loads(api(f"repos/{REGISTRY}/pulls", method="POST", payload={
         "title": title,
         "body": body,
@@ -425,6 +484,7 @@ def register(extension, version, source, release, dry_run=False):
     if dry_run:
         print(f"{extension['package']} {version} -> {CATALOG_DIRECTORY}/{filename}")
         print(json.dumps(entry, ensure_ascii=False, indent=2))
+        print("Maintainer mentions: " + (" ".join("@" + login for login in registration_maintainers(extension, entry)) or "(none)"))
         return None
     url = open_registration_pull_request(
         extension, version, entry, filename, sha, source, release
