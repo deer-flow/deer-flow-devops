@@ -1,0 +1,60 @@
+name: Register published extensions
+
+on:
+  workflow_dispatch:
+    inputs:
+      extension:
+        description: Seed manifest name of one extension
+        required: false
+        default: ''
+      dry_run:
+        description: Report the work without opening a pull request
+        required: false
+        default: false
+  schedule:
+    - cron: '41 * * * *'
+
+permissions: {}
+
+concurrency:
+  group: register-extensions
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    if: github.repository == 'deer-flow/deer-flow-devops' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      extensions: ${{ steps.discover.outputs.extensions }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: discover
+        env:
+          EXTENSION: ${{ inputs.extension }}
+        run: |
+          if [[ -n "$EXTENSION" ]]; then
+            python3 -B -m scripts.register_extension --discover --extension "$EXTENSION" >> "$GITHUB_OUTPUT"
+          else
+            python3 -B -m scripts.register_extension --discover >> "$GITHUB_OUTPUT"
+          fi
+
+  register:
+    needs: discover
+    if: needs.discover.outputs.extensions != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        extension: ${{ fromJSON(needs.discover.outputs.extensions) }}
+    uses: ./.github/workflows/register-extension.yml
+    with:
+      extension: ${{ matrix.extension }}
+      dry_run: ${{ inputs.dry_run }}
+    secrets:
+      PROVISIONING_APP_PRIVATE_KEY: ${{ secrets.PROVISIONING_APP_PRIVATE_KEY }}
+      PROVISIONING_APP_REPO_ACCESS_TOKEN: ${{ secrets.PROVISIONING_APP_REPO_ACCESS_TOKEN }}

@@ -12,6 +12,10 @@ on:
       - '.github/workflows/extension-reusable-candidate-check.yml'
       - '.github/workflows/extension-reusable-version-ci.yml'
       - '.github/workflows/release-workflow-check.yml'
+      - 'scripts/register_extension.py'
+      - 'tests/test_register_extension.py'
+      - '.github/workflows/register-extension.yml'
+      - '.github/workflows/register-extensions.yml'
 
 permissions:
   contents: read
@@ -24,6 +28,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -B -m unittest discover -s tests -p test_version_workflow.py -v
+      - run: python3 -B -m unittest discover -s tests -p test_register_extension.py -v
       - run: bash -n scripts/seed_extension.sh
 
   smoke-version-pr:
