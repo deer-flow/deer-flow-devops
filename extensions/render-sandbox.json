@@ -1,0 +1,8 @@
+{
+  "repository": "deerflow-extension-render-sandbox",
+  "host_ref": "40c0d6a471a050cd57e3a0d0324bec997fdb33e9",
+  "template": "python",
+  "copyright_holder": "Render",
+  "copyright_year": 2026,
+  "license": "MIT"
+}
