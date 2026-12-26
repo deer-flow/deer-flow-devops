@@ -15,6 +15,7 @@ still reviews and merges the draft.
 import argparse
 import base64
 import json
+import os
 import re
 import subprocess
 import urllib.error
@@ -50,6 +51,17 @@ def api(endpoint, *, method="GET", payload=None):
 def fetch_json(url):
     """Read a public JSON document."""
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+
+def api_json(path):
+    """Read a GitHub API document, authenticated when a token is available."""
+    headers = {"Accept": "application/vnd.github+json"}
+    token = os.environ.get("GH_TOKEN", "")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(f"https://api.github.com/{path}", headers=headers)
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.load(response)
 
@@ -121,8 +133,10 @@ def manifest_path(extension):
     package = extension["package"].replace("-", "_")
     path = f"{package}/deerflow-extension.json"
     try:
-        api(f"repos/{extension['id']}/contents/{path}")
-    except subprocess.CalledProcessError:
+        api_json(f"repos/{extension['id']}/contents/{path}")
+    except urllib.error.HTTPError as error:
+        if error.code not in (403, 404):
+            raise
         return None
     return path
 

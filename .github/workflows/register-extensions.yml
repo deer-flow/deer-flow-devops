@@ -46,6 +46,7 @@ jobs:
   register:
     needs: discover
     if: needs.discover.outputs.extensions != '[]'
+    environment: provisioning
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -57,3 +58,4 @@ jobs:
       dry_run: ${{ inputs.dry_run }}
     secrets:
       PROVISIONING_APP_PRIVATE_KEY: ${{ secrets.PROVISIONING_APP_PRIVATE_KEY }}
+      PROVISIONING_APP_REPO_ACCESS_TOKEN: ${{ secrets.PROVISIONING_APP_REPO_ACCESS_TOKEN }}
