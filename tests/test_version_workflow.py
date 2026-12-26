@@ -132,6 +132,19 @@ class VersionWorkflowTest(unittest.TestCase):
         self.assertIn("'stage': 'candidate'", verifier)
         self.assertNotIn('release_tag', verifier)
 
+    def test_report_sections_smoke_tests_configure_storage_path(self):
+        for name in ('extension-reusable-ci.yml', 'extension-reusable-candidate-check.yml'):
+            with self.subTest(workflow=name), tempfile.TemporaryDirectory() as directory:
+                workflow = (ROOT / '.github/workflows' / name).read_text()
+                step = workflow.split('- name: Smoke test installed report-sections wheel through host loader', 1)[1]
+                setup = step.split('with TemporaryDirectory() as directory:\n', 1)[1].split('loaded, diagnostics =', 1)[0]
+                # Capture the configuration passed to the loader without installing DeerFlow.
+                scope = {'Path': Path, 'directory': directory, 'ExtensionSpec': dict}
+                exec(textwrap.dedent(setup), scope)
+                self.assertEqual(scope['spec']['config'], {
+                    'enabled': True, 'storage_path': str(Path(directory) / 'sections.sqlite'),
+                })
+
     def test_test_stage_copies_installed_wheel_files_not_checkout_source(self):
         workflow = (ROOT / '.github/workflows/extension-reusable-candidate-check.yml').read_text()
         stage_step = workflow.split('- name: Stage compatibility tests apart from the source package', 1)[1]

@@ -118,7 +118,7 @@ jobs:
           from deerflow.extensions.loader import ExtensionSpec, load_extensions
           from deerflow.extensions.plugin_tools import build_plugin_tools, plugin_tool_name
           with TemporaryDirectory() as directory:
-              config = {'enabled': True, 'base_path': str(Path(directory) / 'sections.sqlite')}
+              config = {'enabled': True, 'storage_path': str(Path(directory) / 'sections.sqlite')}
               spec = ExtensionSpec(use='deerflow_extension_report_sections:install', config=config)
               loaded, diagnostics = load_extensions([spec])
               assert not diagnostics, diagnostics
