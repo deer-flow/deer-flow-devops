@@ -302,7 +302,7 @@ def discover(args):
 
 def run(args):
     if args.discover:
-        print(json.dumps(discover(args)))
+        print("extensions=" + json.dumps(discover(args)))
         return
     extensions = hosted_extensions()
     if args.extension:
