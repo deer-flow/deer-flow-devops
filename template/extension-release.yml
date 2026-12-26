@@ -12,13 +12,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify:
-    uses: deer-flow/deer-flow-devops/.github/workflows/extension-reusable-ci.yml@PINNED_DEVOPS_COMMIT
-    with:
-      host_ref: v2.2.0
-
   build:
-    needs: verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

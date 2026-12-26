@@ -1,0 +1,51 @@
+name: Extension version workflow checks
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'template/extension-ci.yml'
+      - 'template/extension-release.yml'
+      - 'scripts/seed_extension.sh'
+      - 'scripts/plan_version_hosts.py'
+      - 'tests/test_version_workflow.py'
+      - '.github/workflows/extension-reusable-candidate-check.yml'
+      - '.github/workflows/extension-reusable-version-ci.yml'
+      - '.github/workflows/release-workflow-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  version-plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s tests -p test_version_workflow.py -v
+      - run: bash -n scripts/seed_extension.sh
+
+  smoke-version-pr:
+    name: Exercise real extension version PR (no publishing)
+    needs: version-plan
+    uses: ./.github/workflows/extension-reusable-version-ci.yml
+    with:
+      host_ref: v2.2.0
+      devops_ref: ${{ github.sha }}
+      # A published extension whose packaged manifest the host accepts, and whose
+      # version bumped between these two commits.
+      source_repository: deer-flow/deerflow-extension-report-sections
+      source_ref: 8f946a454116206ccf07a95c36ff354b7cb00700
+      base_ref: 66e89ac477f7bbedf1fa7d7c099e216722323f61
+
+  smoke-unchanged:
+    name: Verify unchanged project.version skips extra tests
+    needs: version-plan
+    uses: ./.github/workflows/extension-reusable-version-ci.yml
+    with:
+      host_ref: v2.2.0
+      devops_ref: ${{ github.sha }}
+      source_repository: deer-flow/deerflow-extension-report-sections
+      source_ref: bd546de954e42483d0fb2f5ae414f0b5b56f6467
+      base_ref: 8f946a454116206ccf07a95c36ff354b7cb00700

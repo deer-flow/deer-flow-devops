@@ -1,0 +1,139 @@
+name: Extension version compatibility CI
+
+on:
+  workflow_call:
+    inputs:
+      host_ref:
+        description: Reviewed extension compatibility baseline
+        type: string
+        required: true
+      devops_ref:
+        description: Same immutable DevOps commit as the reusable workflow call
+        type: string
+        required: true
+      required_stable_refs:
+        description: Space-separated exact stable host tags explicitly supported by this extension
+        type: string
+        default: ''
+      test_path:
+        description: Pytest target relative to staged extension tests
+        type: string
+        default: tests
+      source_repository:
+        description: Source repository override for DevOps no-publish smoke CI
+        type: string
+        default: ''
+      source_ref:
+        description: Exact source candidate override for DevOps smoke CI
+        type: string
+        default: ''
+      base_ref:
+        description: Exact source base override for DevOps smoke CI
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.plan.outputs.changed }}
+      version: ${{ steps.plan.outputs.version }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ inputs.source_repository || github.repository }}
+          ref: ${{ inputs.source_ref || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: extension
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: deer-flow/deer-flow-devops
+          ref: ${{ inputs.devops_ref }}
+          persist-credentials: false
+          path: version-tools
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Detect version change and resolve immutable compatibility targets
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ inputs.base_ref || github.event.pull_request.base.sha }}
+          CANDIDATE_REF: ${{ inputs.source_ref || github.sha }}
+          HOST_REF: ${{ inputs.host_ref }}
+          REQUIRED_STABLE_REFS: ${{ inputs.required_stable_refs }}
+          DEVOPS_REF: ${{ inputs.devops_ref }}
+        run: |
+          test "$(git -C version-tools rev-parse HEAD)" = "$DEVOPS_REF"
+          test "$(git -C extension rev-parse HEAD)" = "$CANDIDATE_REF"
+          python3 version-tools/scripts/plan_version_hosts.py \
+            --host-ref "$HOST_REF" --required-stable-refs "$REQUIRED_STABLE_REFS" \
+            --extension extension --base "$BASE_REF" --candidate "$CANDIDATE_REF" >> "$GITHUB_OUTPUT"
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        if: steps.plan.outputs.changed == 'true'
+        with:
+          version: '0.11.1'
+      - name: Build candidate wheel once
+        if: steps.plan.outputs.changed == 'true'
+        working-directory: extension
+        run: uv build --wheel --out-dir ../dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.plan.outputs.changed == 'true'
+        with:
+          name: version-candidate-wheel
+          path: dist/*.whl
+          if-no-files-found: error
+      - name: Explain no version change
+        if: steps.plan.outputs.changed == 'false'
+        run: echo 'No project.version change relative to the PR base; ordinary integration CI still runs.' >> "$GITHUB_STEP_SUMMARY"
+
+  compatibility:
+    needs: candidate
+    if: needs.candidate.outputs.changed == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.candidate.outputs.matrix) }}
+    uses: ./.github/workflows/extension-reusable-candidate-check.yml
+    with:
+      host_ref: ${{ matrix.host_ref }}
+      required: ${{ matrix.required }}
+      label: ${{ matrix.label }}
+      artifact_name: version-candidate-wheel
+      candidate_version: ${{ needs.candidate.outputs.version }}
+      source_repository: ${{ inputs.source_repository || github.repository }}
+      source_ref: ${{ inputs.source_ref || github.sha }}
+      test_path: ${{ inputs.test_path }}
+
+  policy:
+    name: version-policy
+    if: always()
+    needs: [candidate, compatibility]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce the required candidate compatibility policy
+        env:
+          CANDIDATE_RESULT: ${{ needs.candidate.result }}
+          VERSION_CHANGED: ${{ needs.candidate.outputs.changed }}
+          COMPATIBILITY_RESULT: ${{ needs.compatibility.result }}
+        run: |
+          if [[ "$CANDIDATE_RESULT" != success ]]; then
+            echo "Candidate planning/build did not succeed ($CANDIDATE_RESULT)."
+            exit 1
+          fi
+          case "$VERSION_CHANGED:$COMPATIBILITY_RESULT" in
+            false:skipped)
+              echo 'No package version change; no extra compatibility checks needed.'
+              ;;
+            true:success)
+              echo 'All required candidate compatibility targets passed; check informational targets separately.'
+              ;;
+            *)
+              echo "Required version compatibility policy failed ($VERSION_CHANGED:$COMPATIBILITY_RESULT)."
+              exit 1
+              ;;
+          esac

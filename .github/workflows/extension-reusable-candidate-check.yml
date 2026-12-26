@@ -1,0 +1,215 @@
+name: Verify extension candidate wheel
+
+on:
+  workflow_call:
+    inputs:
+      host_ref:
+        description: Exact DeerFlow commit resolved by the candidate plan
+        type: string
+        required: true
+      required:
+        description: Whether this compatibility target gates the version PR
+        type: boolean
+        required: true
+      label:
+        description: Unique candidate matrix target name
+        type: string
+        required: true
+      artifact_name:
+        description: Candidate wheel built once in the calling workflow
+        type: string
+        required: true
+      source_repository:
+        description: Extension repository (defaults to the PR caller; used by the no-publish CI fixture)
+        type: string
+        default: ''
+      source_ref:
+        description: Exact extension commit (defaults to the checked PR merge commit)
+        type: string
+        default: ''
+      candidate_version:
+        description: Expected version from the candidate pyproject.toml
+        type: string
+        required: true
+      test_path:
+        description: Pytest target relative to staged extension tests
+        type: string
+        default: tests
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    name: Candidate wheel (${{ inputs.label }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: ${{ !inputs.required }}
+    steps:
+      - name: Check out the resolved host
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: bytedance/deer-flow
+          ref: ${{ inputs.host_ref }}
+          path: host
+          persist-credentials: false
+      - name: Check out the candidate extension tests
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ inputs.source_repository || github.repository }}
+          ref: ${{ inputs.source_ref || github.sha }}
+          path: extension
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: dist/
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: '0.11.1'
+      - name: Install the locked host
+        working-directory: host/backend
+        run: uv sync --locked --group dev
+      - name: Check the exact candidate wheel against the host API
+        working-directory: host
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.source_repository || github.repository }}
+          SOURCE_REF: ${{ inputs.source_ref || github.sha }}
+          CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+        run: |
+          uv run --project backend --no-sync python - <<'PY'
+          import os, subprocess, sys, tomllib
+          from pathlib import Path
+          from packaging.utils import canonicalize_name, parse_wheel_filename
+          from packaging.version import Version
+          sys.path.insert(0, str(Path('scripts').resolve()))
+          from check_extension import check_wheel
+          wheels = list(Path('../dist').glob('*.whl'))
+          if len(wheels) != 1:
+              raise ValueError('Expected exactly one candidate wheel')
+          source = Path('../extension').resolve()
+          project = tomllib.loads((source / 'pyproject.toml').read_text())['project']
+          assert project['name'] == os.environ['SOURCE_REPOSITORY'].split('/', 1)[1]
+          assert os.environ['CANDIDATE_VERSION'] == project['version']
+          assert subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip() == os.environ['SOURCE_REF']
+          name, version, _, _ = parse_wheel_filename(wheels[0].name)
+          assert name == canonicalize_name(project['name']) and version == Version(project['version'])
+          check_wheel(source, wheels[0].resolve())
+          PY
+      - name: Install the exact wheel with the host API and harness constrained
+        working-directory: host/backend
+        run: |
+          .venv/bin/python - <<'PY' > "$RUNNER_TEMP/host-constraints.txt"
+          from importlib.metadata import version
+          for package in ('deerflow-harness', 'deerflow-extension-api'):
+              print(f'{package}=={version(package)}')
+          PY
+          uv pip install --python .venv/bin/python --constraint "$RUNNER_TEMP/host-constraints.txt" ../../dist/*.whl
+      - name: Smoke test installed report-sections wheel through host loader
+        if: (inputs.source_repository || github.repository) == 'deer-flow/deerflow-extension-report-sections'
+        working-directory: host/backend
+        run: |
+          uv run --no-sync python - <<'PY'
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from deerflow.extensions.loader import ExtensionSpec, load_extensions
+          from deerflow.extensions.plugin_tools import build_plugin_tools, plugin_tool_name
+          with TemporaryDirectory() as directory:
+              config = {'enabled': True, 'storage_path': str(Path(directory) / 'sections.sqlite')}
+              spec = ExtensionSpec(use='deerflow_extension_report_sections:install', config=config)
+              loaded, diagnostics = load_extensions([spec])
+              assert not diagnostics, diagnostics
+              assert [tool.name for tool in build_plugin_tools(loaded)] == [plugin_tool_name('community.report-sections', 'save_section')]
+          PY
+      - name: Stage compatibility tests apart from the source package
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.source_repository || github.repository }}
+        run: |
+          host/backend/.venv/bin/python - <<'PY'
+          from importlib.metadata import distribution
+          from pathlib import Path
+          import os
+          import shutil
+          # Match Registry's wheel-installed compatibility test layout. Only copy
+          # package files from the installed distribution, not from source.
+          source = Path('extension')
+          stage = Path('extension-tests')
+          stage.mkdir()
+          shutil.copytree(source / 'tests', stage / 'tests')
+          for name in ('pyproject.toml', 'README.md', 'README.zh-CN.md', 'LICENSE', 'install.sh'):
+              if (source / name).is_file():
+                  shutil.copy2(source / name, stage / name)
+          for name in ('scripts', 'examples', 'host_compat', 'docs'):
+              if (source / name).is_dir():
+                  shutil.copytree(source / name, stage / name)
+          wheel = distribution(os.environ['SOURCE_REPOSITORY'].split('/', 1)[1])
+          for file in wheel.files or ():
+              if len(file.parts) == 2 and file.name == '__init__.py' and file.parts[0].isidentifier():
+                  package = wheel.locate_file(file).parent.resolve()
+                  shutil.copytree(package, stage / file.parts[0], ignore=shutil.ignore_patterns('__pycache__'))
+              elif len(file.parts) == 1 and file.suffix == '.py' and file.stem.isidentifier():
+                  shutil.copy2(wheel.locate_file(file), stage / file.name)
+          PY
+      - name: Run compatibility tests against the candidate wheel
+        id: integration-tests
+        working-directory: extension-tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}/host/backend
+          EXTENSION_TEST_PATH: ${{ inputs.test_path }}
+        run: ../host/backend/.venv/bin/python -m pytest -q "./$EXTENSION_TEST_PATH"
+      - name: Write successful candidate test receipt
+        env:
+          HOST_REF: ${{ inputs.host_ref }}
+          REQUIRED: ${{ inputs.required }}
+          SOURCE_REF: ${{ inputs.source_ref || github.sha }}
+          CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+          SOURCE_REPOSITORY: ${{ inputs.source_repository || github.repository }}
+        run: |
+          host/backend/.venv/bin/python - <<'PY'
+          from importlib.metadata import version
+          from pathlib import Path
+          import hashlib, json, os, subprocess, tomllib
+          host_sha = subprocess.check_output(['git', '-C', 'host', 'rev-parse', 'HEAD'], text=True).strip()
+          assert host_sha == os.environ['HOST_REF']
+          host_version = tomllib.loads(Path('host/backend/pyproject.toml').read_text())['project']['version']
+          wheel, = Path('dist').glob('*.whl')
+          package = os.environ['SOURCE_REPOSITORY'].split('/', 1)[1]
+          package_version = version(package)
+          assert package_version == os.environ['CANDIDATE_VERSION']
+          receipt = {
+              'schema_version': 1,
+              'package': package,
+              'version': package_version,
+              'host_version': host_version,
+              'host_ref': host_sha,
+              'extension_api': version('deerflow-extension-api'),
+              'required': os.environ['REQUIRED'] == 'true',
+              'status': 'passed',
+              'wheel': wheel.name,
+              'wheel_sha256': hashlib.sha256(wheel.read_bytes()).hexdigest(),
+              'source_repository': os.environ['SOURCE_REPOSITORY'],
+              'source_sha': os.environ['SOURCE_REF'],
+              'stage': 'candidate',
+              'event': os.environ['GITHUB_EVENT_NAME'],
+              'run_url': f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
+          }
+          Path('compatibility.json').write_text(json.dumps(receipt, indent=2) + '\n')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              summary.write(f"Candidate {receipt['package']} {receipt['version']} passed on DeerFlow {host_version} ({host_sha}). Not published-wheel evidence.\n")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: candidate-compatibility-${{ inputs.label }}
+          path: compatibility.json
+          if-no-files-found: error
+      - name: Report failed compatibility target
+        if: failure()
+        env:
+          TARGET: ${{ inputs.label }}
+          HOST_REF: ${{ inputs.host_ref }}
+          REQUIRED: ${{ inputs.required }}
+        run: |
+          printf 'Candidate check **failed**: %s (%s, required=%s). No successful receipt. See the failed step.\n' "$TARGET" "$HOST_REF" "$REQUIRED" >> "$GITHUB_STEP_SUMMARY"

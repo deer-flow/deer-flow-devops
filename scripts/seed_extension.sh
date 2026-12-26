@@ -67,7 +67,7 @@ for workflow in ci release; do
         echo "Source already provides $destination"
         exit 1
     fi
-    sed -e "s/@PINNED_DEVOPS_COMMIT/@$devops_commit/g" \
+    sed -e "s/PINNED_DEVOPS_COMMIT/$devops_commit/g" \
         -e "s#host_ref: v2.2.0#host_ref: $HOST_REF#g" \
         "$script_dir/../template/extension-$workflow.yml" > "$destination"
 done

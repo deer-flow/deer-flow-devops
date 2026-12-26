@@ -16,6 +16,12 @@ jobs:
     uses: deer-flow/deer-flow-devops/.github/workflows/extension-reusable-ci.yml@PINNED_DEVOPS_COMMIT
     with:
       host_ref: v2.2.0
+  version-compatibility:
+    if: github.event_name == 'pull_request'
+    uses: deer-flow/deer-flow-devops/.github/workflows/extension-reusable-version-ci.yml@PINNED_DEVOPS_COMMIT
+    with:
+      host_ref: v2.2.0
+      devops_ref: PINNED_DEVOPS_COMMIT
   current-main:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     uses: deer-flow/deer-flow-devops/.github/workflows/extension-reusable-ci.yml@PINNED_DEVOPS_COMMIT
