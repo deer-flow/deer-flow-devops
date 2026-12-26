@@ -14,20 +14,29 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           persist-credentials: false
+          path: extension
       - name: Require tag commit on main
-        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+        working-directory: extension
+        run: git merge-base --is-ancestor HEAD origin/main
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: deer-flow/deer-flow-devops
+          ref: PINNED_DEVOPS_COMMIT
+          path: version-tools
+          persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
-        with:
-          version: '0.11.1'
       - name: Match tag to package version and name
+        working-directory: extension
         shell: python
         run: |
           import os
@@ -37,16 +46,43 @@ jobs:
           project = tomllib.loads(Path('pyproject.toml').read_text())['project']
           assert project['name'] == os.environ['GITHUB_REPOSITORY'].split('/', 1)[1]
           assert os.environ['GITHUB_REF_NAME'] == 'v' + project['version']
-      - name: Build distributions
-        run: uv build
+      - name: Verify reviewed candidate evidence and reuse tested wheel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 version-tools/scripts/release_candidate.py prepare \
+            --extension extension --tools version-tools --devops-ref PINNED_DEVOPS_COMMIT --output dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: distributions
-          path: dist/
+          name: verified-wheel
+          path: dist/*.whl
+          if-no-files-found: error
+
+  sdist:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: '0.11.1'
+      - name: Build source distribution from the verified tag tree
+        run: uv build --sdist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: source-distribution
+          path: dist/*.tar.gz
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: [build, sdist]
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -54,7 +90,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: distributions
+          name: verified-wheel
+          path: dist/
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: source-distribution
           path: dist/
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
@@ -67,7 +107,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: distributions
+          name: verified-wheel
+          path: dist/
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: source-distribution
           path: dist/
       - name: Create GitHub Release
         env:

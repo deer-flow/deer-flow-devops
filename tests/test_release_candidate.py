@@ -1,0 +1,147 @@
+import copy
+import hashlib
+import io
+import json
+import unittest
+import zipfile
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from scripts import release_candidate as gate
+
+SHA = "a"*40
+TREE = "b"*40
+PIN = "c"*40
+HOST = "d"*40
+REPO = "deer-flow/deerflow-extension-demo"
+WHEEL = "deerflow_extension_demo-0.1.0-py3-none-any.whl"
+PAYLOAD = b"candidate wheel bytes"
+DIGEST = hashlib.sha256(PAYLOAD).hexdigest()
+RUN_ID = 123
+RUN_URL = f"https://github.com/{REPO}/actions/runs/{RUN_ID}"
+TARGETS = [{"label":"baseline","host_ref":HOST,"required":True},{"label":"current-main","host_ref":"e"*40,"required":False}]
+
+def fixture():
+    evidence = dict(schema_version=1,stage="release-candidate",source_repository=REPO,
+        source_sha=SHA,source_tree=TREE,devops_ref=PIN,version="0.1.0",wheel=WHEEL,
+        wheel_sha256=DIGEST,run_id=RUN_ID,run_attempt=2,event="pull_request",
+        baseline_ref="v2.2.0",required_stable_refs=[],required_targets=[TARGETS[0]])
+    run = dict(id=RUN_ID,run_attempt=2,event="pull_request",status="completed",conclusion="success",
+        repository={"full_name":REPO},path=".github/workflows/ci.yml",
+        referenced_workflows=[{"path":f"deer-flow/deer-flow-devops/.github/workflows/{name}@{PIN}","sha":PIN}
+            for name in ("extension-reusable-version-ci.yml","extension-reusable-candidate-check.yml")])
+    jobs=[{"name":"version-compatibility / version-policy","conclusion":"success",
+           "steps":[{"name":"Seal reviewed release candidate evidence","conclusion":"success"}]},
+          {"name":"version-compatibility / compatibility (baseline, x, true) / Candidate wheel (baseline)",
+           "conclusion":"success","steps":[{"name":"Run compatibility tests against the candidate wheel","conclusion":"success"},
+                                           {"name":"Write successful candidate test receipt","conclusion":"success"}]}]
+    return evidence,run,jobs
+
+class ReleaseCandidateTest(unittest.TestCase):
+    def validate(self, ev, run, jobs, **overrides):
+        kwargs=dict(repository=REPO,version="0.1.0",tree=TREE,devops_ref=PIN,
+                    source_tree=TREE,wheel=PAYLOAD,required_hosts={HOST})
+        kwargs.update(overrides)
+        return gate.validate_candidate(ev,run,jobs,**kwargs)
+
+    def test_matching_tree_allows_squash_sha_difference_and_reuses_wheel(self):
+        ev,run,jobs=fixture()
+        self.assertEqual(self.validate(ev,run,jobs),WHEEL)
+
+    def test_reject_changed_source_tree_or_wheel(self):
+        ev,run,jobs=fixture()
+        for overrides in ({"tree":"f"*40},{"source_tree":"f"*40},{"wheel":b"different"},{"required_hosts":{"e"*40}}):
+            with self.subTest(overrides=overrides), self.assertRaises(ValueError):
+                self.validate(ev,run,jobs,**overrides)
+
+    def test_reject_untrusted_wrong_attempt_or_failed_required_job(self):
+        ev,run,jobs=fixture()
+        for key,value in [("path",".github/workflows/evil.yml"),("run_attempt",3),("conclusion","failure"),("referenced_workflows",[])]:
+            bad={**run,key:value}
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                self.validate(ev,bad,jobs)
+        badjobs=copy.deepcopy(jobs);badjobs[1]["steps"][0]["conclusion"]="failure"
+        with self.assertRaises(ValueError):
+            self.validate(ev,run,badjobs)
+
+    def test_required_receipt_must_match_exact_wheel_and_host(self):
+        ev,run,jobs=fixture()
+        receipt=dict(schema_version=1,stage="candidate",source_repository=REPO,source_sha=SHA,
+            package=REPO.split("/")[1],version="0.1.0",host_ref=HOST,required=True,status="passed",
+            wheel=WHEEL,wheel_sha256=DIGEST,event="pull_request",run_url=RUN_URL)
+        self.assertEqual(gate.verify_receipts(TARGETS,{"baseline":receipt},repository=REPO,
+            version="0.1.0",source_sha=SHA,wheel_name=WHEEL,wheel_sha256=DIGEST,event="pull_request",run_url=RUN_URL),[TARGETS[0]])
+        for bad in ({},{"baseline":{**receipt,"wheel_sha256":"f"*64}},{"baseline":{**receipt,"host_ref":"f"*40}}):
+            with self.assertRaises(ValueError):
+                gate.verify_receipts(TARGETS,bad,repository=REPO,version="0.1.0",source_sha=SHA,
+                    wheel_name=WHEEL,wheel_sha256=DIGEST,event="pull_request",run_url=RUN_URL)
+
+    def test_zip_must_contain_one_expected_file(self):
+        for names in (["../evil"],["candidate.json","extra.json"],["candidate.json"]):
+            buf=io.BytesIO()
+            with zipfile.ZipFile(buf,"w") as z:
+                for name in names:z.writestr(name,b"ok")
+            if names==["candidate.json"]:self.assertEqual(gate.read_zip(buf.getvalue(),"candidate.json",1024),b"ok")
+            else:
+                with self.assertRaises(ValueError):gate.read_zip(buf.getvalue(),"candidate.json",1024)
+
+
+    def test_seal_writes_attempt_bound_evidence_without_optional_receipt(self):
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp); wheels=root/"wheels"; wheels.mkdir()
+            (wheels/WHEEL).write_bytes(PAYLOAD)
+            receipts=root/"receipts"; receipts.mkdir()
+            folder=receipts/"candidate-compatibility-baseline-2"; folder.mkdir()
+            receipt=dict(schema_version=1,stage="candidate",source_repository=REPO,source_sha=SHA,
+                package=REPO.split("/")[1],version="0.1.0",host_ref=HOST,required=True,status="passed",
+                wheel=WHEEL,wheel_sha256=DIGEST,event="pull_request",run_url=RUN_URL)
+            (folder/"compatibility.json").write_text(json.dumps(receipt))
+            output=root/"release-candidate.json"
+            env=dict(SOURCE_REPOSITORY=REPO,SOURCE_SHA=SHA,SOURCE_TREE=TREE,CANDIDATE_VERSION="0.1.0",
+                     DEVOPS_REF=PIN,BASELINE_REF="v2.2.0",REQUIRED_STABLE_REFS="",GITHUB_RUN_ATTEMPT="2",
+                     GITHUB_RUN_ID=str(RUN_ID),GITHUB_EVENT_NAME="pull_request",GITHUB_REPOSITORY=REPO,
+                     MATRIX=json.dumps({"include":TARGETS}))
+            with patch.dict(os.environ,env,clear=True):
+                gate.seal(SimpleNamespace(wheels=wheels,receipts=receipts,output=output))
+            evidence=json.loads(output.read_text())
+            self.assertEqual(evidence["source_tree"],TREE)
+            self.assertEqual(evidence["wheel_sha256"],DIGEST)
+            self.assertEqual(evidence["required_targets"],[TARGETS[0]])
+            self.assertEqual(evidence["run_attempt"],2)
+
+    def test_manual_candidate_only_from_main(self):
+        ev,run,jobs=fixture()
+        ev["event"]="workflow_dispatch";run["event"]="workflow_dispatch"
+        run["head_sha"]=SHA;run["head_branch"]="main"
+        self.assertEqual(self.validate(ev,run,jobs),WHEEL)
+        run["head_branch"]="unreviewed-feature"
+        with self.assertRaises(ValueError):self.validate(ev,run,jobs)
+
+    def test_prepare_outputs_the_exact_tested_wheel(self):
+        ev,run,jobs=fixture()
+        run["created_at"]="2026-12-26T03:00:00Z"
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp); ext=root/"extension";ext.mkdir()
+            (ext/"pyproject.toml").write_text('[project]\nname="deerflow-extension-demo"\nversion="0.1.0"\n')
+            out=root/"dist"
+            args=SimpleNamespace(extension=ext,tools=root,devops_ref=PIN,output=out)
+            def github(path,**kw):
+                if "workflows/ci.yml/runs?" in path:
+                    return {"workflow_runs":[run] if "event=pull_request" in path else []}
+                if "/git/commits/" in path:return {"tree":{"sha":TREE}}
+                raise AssertionError(path)
+            def artifact(repo,rid,name,expected_file,limit):
+                if name.startswith("candidate-release-evidence"):return json.dumps(ev).encode()
+                if name.startswith("version-candidate-wheel"):return PAYLOAD
+                raise AssertionError(name)
+            with patch.dict(os.environ,{"GITHUB_REPOSITORY":REPO}), \
+                 patch.object(gate,"git",side_effect=[TREE,PIN]), \
+                 patch.object(gate,"github",side_effect=github), \
+                 patch.object(gate,"artifact",side_effect=artifact), \
+                 patch.object(gate,"resolve",return_value=HOST), \
+                 patch.object(gate,"pages",return_value=jobs):
+                gate.prepare(args)
+            self.assertEqual((out/WHEEL).read_bytes(),PAYLOAD)

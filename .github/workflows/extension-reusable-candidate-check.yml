@@ -202,7 +202,7 @@ jobs:
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: candidate-compatibility-${{ inputs.label }}
+          name: candidate-compatibility-${{ inputs.label }}-${{ github.run_attempt }}
           path: compatibility.json
           if-no-files-found: error
       - name: Report failed compatibility target

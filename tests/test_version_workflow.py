@@ -38,6 +38,7 @@ class VersionChangeTest(unittest.TestCase):
             candidate = git('rev-parse', 'HEAD')
             self.assertEqual(version_change(repo, base, candidate), ('0.1.0', '0.1.1'))
             self.assertIsNone(version_change(repo, git('rev-parse', 'HEAD^'), candidate))
+            self.assertEqual(version_change(repo, candidate, candidate, force=True), ('0.1.1', '0.1.1'))
             git('switch', '-qc', 'candidate')
             git('switch', '-qc', 'base', base)
             (repo / 'other.md').write_text('base advanced')
@@ -91,8 +92,13 @@ class VersionWorkflowTest(unittest.TestCase):
         template = (ROOT / 'template/extension-release.yml').read_text()
         self.assertNotIn('extension-reusable-', template)
         self.assertNotIn('plan_release_hosts', template)
-        self.assertRegex(template, r'(?m)^  publish:\n    needs: build\n')
+        self.assertRegex(template, r'(?m)^  publish:\n    needs: \[build, sdist\]\n')
         self.assertIn('Match tag to package version and name', template)
+        self.assertIn('Verify reviewed candidate evidence and reuse tested wheel', template)
+        self.assertNotIn('uv build --wheel', template)
+        self.assertIn('uv build --sdist', template)
+        self.assertIn('actions: read', template)
+        self.assertIn('name: verified-wheel', template)
 
     def test_all_seed_manifests_render_version_ci_with_pinned_ref(self):
         template = ROOT / 'template/extension-ci.yml'
@@ -181,7 +187,7 @@ class VersionWorkflowTest(unittest.TestCase):
     def test_policy_gate_rejects_failures_and_accepts_unchanged_or_passed(self):
         workflow = (ROOT / '.github/workflows/extension-reusable-version-ci.yml').read_text()
         policy = workflow.split('  policy:\n', 1)[1]
-        code = textwrap.dedent(policy.split('        run: |\n', 1)[1])
+        code = textwrap.dedent(policy.split('        run: |\n', 1)[1].split('      - name: Check out trusted evidence tools', 1)[0])
         for candidate, changed, compatibility, expected in [
             ('success', 'false', 'skipped', 0),
             ('success', 'true', 'success', 0),

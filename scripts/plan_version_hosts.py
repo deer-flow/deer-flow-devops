@@ -31,7 +31,7 @@ def resolve(ref, fetch):
     return sha
 
 
-def version_change(repo, base, candidate):
+def version_change(repo, base, candidate, *, force=False):
     """Compare git trees, not the checked-out branch's previous commit."""
     def read(ref, allow_absent=False):
         if not SHA.fullmatch(ref):
@@ -49,7 +49,7 @@ def version_change(repo, base, candidate):
 
     old = read(base, allow_absent=True)
     new = read(candidate)
-    return None if old == new else (old, new)
+    return None if old == new and not force else (old, new)
 
 
 def plan(baseline, *, required_stable_refs=(), fetch=github):
@@ -84,8 +84,9 @@ def main():
     parser.add_argument('--extension', type=Path, required=True)
     parser.add_argument('--base', required=True)
     parser.add_argument('--candidate', required=True)
+    parser.add_argument("--force-candidate", action="store_true")
     args = parser.parse_args()
-    change = version_change(args.extension, args.base, args.candidate)
+    change = version_change(args.extension, args.base, args.candidate, force=args.force_candidate)
     if change is None:
         print('changed=false')
         return

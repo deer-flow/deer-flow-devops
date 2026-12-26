@@ -146,9 +146,38 @@ successful receipt. This is **PR-time candidate evidence**, not proof that a
 later published wheel is identical or compatible. Registry PRs separately
 validate the actual published artifact and govern Marketplace version updates.
 
-The release workflow remains responsible for verifying the tag matches the
-package name/version on main, building distributions, and publishing to PyPI
-and GitHub Releases. No full host matrix is added to tag-time publication.
+### Verify the reviewed candidate at release time
+
+The required candidate policy now seals an attempt-scoped
+`candidate-release-evidence` artifact after verifying the successful receipts
+for every required target against the exact wheel SHA-256. It identifies the
+candidate's Git *tree* (not just the synthetic PR merge SHA), source commit,
+version, pinned DevOps workflow revision, required host refs, and run attempt.
+
+The seeded release workflow verifies the tag belongs to main, matches the
+package/version, and finds a successful Extension CI run from the same repo
+that used the exact pinned DevOps reusable workflows. The release gate checks
+GitHub run/job/step metadata, actual candidate commit tree, required host
+policy (including mutable refs that may have moved), and wheel digest. A
+squash merge with the same tree is valid; any tree difference, expired or
+missing receipt, changed required host or mismatched wheel blocks publication.
+The original tested wheel is copied byte-for-byte into a separate release
+artifact. An independent job builds the sdist from the verified tag; the
+sdist is not claimed to have been integration-tested. The publish job uses
+both gated artifacts and is the only job with the PyPI OIDC permission.
+No full compatibility matrix is repeated at tag time.
+
+If a candidate is missing or the source tree has changed, run **Extension CI**
+on main with `verify_release_candidate=true`. This explicitly runs a fresh
+candidate matrix even without a version change and publishes nothing. Retry
+the release only when the same tree has matching successful evidence; if the
+tag no longer identifies the intended release tree, review and correct release
+inputs rather than bypassing the gate. Re-run the entire candidate workflow
+rather than only failed jobs so all evidence belongs to the same attempt.
+Previously seeded repositories are unchanged until their reviewed CI and
+release caller migration PR adopts the new immutable DevOps revision.
+Registry admission still independently verifies the actual PyPI wheel.
+
 
 #### Migrating an existing extension
 
