@@ -1,9 +1,9 @@
 // Scheduled-only Cloudflare Worker. Dispatch is disabled unless explicitly enabled.
+import configuredTasks from "./tasks.json" with { type: "json" };
+
 const REPO = "deer-flow/deer-flow-devops";
-const WORKFLOW = "poll-upstream-proposals.yml";
 const API = "https://api.github.com";
 const SLOT_MS = 600_000;
-const WORKFLOW_PATH = "/repos/" + REPO + "/actions/workflows/" + WORKFLOW;
 const enc = new TextEncoder();
 function b64url(bytes) {
   return btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/=/g,"").replace(/\+/g,"-").replace(/\//g,"_");
@@ -47,15 +47,64 @@ export function decide(runs, scheduledTime, now) {
   return "due";
 }
 
-export async function schedule(env, scheduledTime, f=fetch, nowMs) {
+// This is a repository-owned, build-time configuration, not caller input.
+export function validateTasks(tasks) {
+  if (!Array.isArray(tasks) || tasks.length === 0) throw Error("invalid task config");
+  const seen = new Set();
+  for (const task of tasks) {
+    if (!task || Object.keys(task).length !== 2 ||
+        typeof task.workflow !== "string" || !/^[a-zA-Z0-9_-]+\.ya?ml$/.test(task.workflow) ||
+        !Number.isSafeInteger(task.intervalMinutes) ||
+        task.intervalMinutes < 10 || task.intervalMinutes > 1440 ||
+        task.intervalMinutes % 10 !== 0) throw Error("invalid task config");
+    if (seen.has(task.workflow)) throw Error("duplicate workflow in task config");
+    seen.add(task.workflow);
+  }
+  return tasks;
+}
+
+async function runTask(task, result, scheduledTime, now, enabled, token, f) {
+  if (isStale(scheduledTime, now())) return {...result,action:"stale-event"};
+  const path = "/repos/" + REPO + "/actions/workflows/" + task.workflow;
+  const data = await github(path+"/runs?branch=main&per_page=10",token,{},f);
+  const runs = data?.workflow_runs;
+  const action = decide(runs,scheduledTime,now());
+  const latest = runs[0] ? {
+    id:runs[0].id,status:runs[0].status,conclusion:runs[0].conclusion,created_at:runs[0].created_at
+  } : null;
+  const observed = {...result,latest,runCount:runs.length};
+  if (action !== "due") return {...observed,action};
+  if (!enabled) return {...observed,action:"would-dispatch"};
+
+  // Never retry ambiguous dispatches in this tick. Each workflow retains
+  // its own concurrency group and idempotency checks.
+  if (isStale(scheduledTime,now())) return {...observed,action:"stale-event"};
+  const dispatch = await github(path+"/dispatches",token,{
+    method:"POST",body:JSON.stringify({ref:"main"})
+  },f);
+  if (!Number.isSafeInteger(dispatch?.workflow_run_id) || dispatch.workflow_run_id <= 0) {
+    throw Error("dispatch response missing run ID; inspect GitHub before retrying");
+  }
+  return {...observed,action:"dispatched",runId:dispatch.workflow_run_id};
+}
+
+export async function schedule(env, scheduledTime, f=fetch, nowMs, report=()=>{}) {
   const enabled = env.ENABLE_DISPATCH === "true";
   if (env.ENABLE_DISPATCH !== undefined && env.ENABLE_DISPATCH !== "false" && !enabled) {
     throw Error("ENABLE_DISPATCH must be true, false or unset");
   }
   const now = () => nowMs ?? Date.now();
   const mode = enabled ? "dispatch" : "dry-run";
-  const result = {mode, repo:REPO, workflow:WORKFLOW, slot: new Date(slotStart(scheduledTime)).toISOString()};
-  if (isStale(scheduledTime, now())) return {...result, action:"stale-event"};
+  const slot = slotStart(scheduledTime);
+  const tasks = validateTasks(configuredTasks).filter(task => slot % (task.intervalMinutes * 60_000) === 0);
+  const results = [];
+  const base = task => ({mode,repo:REPO,workflow:task.workflow,slot:new Date(slot).toISOString()});
+  const record = value => { results.push(value); report(value); };
+  if (isStale(scheduledTime, now())) {
+    for (const task of tasks) record({...base(task),action:"stale-event"});
+    return results;
+  }
+  if (tasks.length === 0) return results;
 
   const id = String(env.GITHUB_INSTALLATION_ID);
   if (!/^\d+$/.test(id)) throw Error("invalid installation ID");
@@ -66,33 +115,25 @@ export async function schedule(env, scheduledTime, f=fetch, nowMs) {
   }, f);
   const token = access?.token;
   if (typeof token !== "string" || !token) throw Error("missing installation token");
+  const failed = [];
   try {
     if (access.permissions?.actions !== permissions.actions ||
         Object.entries(access.permissions).some(([key,value]) =>
           key !== "actions" && !(key === "metadata" && value === "read"))) {
       throw Error("unexpected installation permissions");
     }
-    const data = await github(WORKFLOW_PATH+"/runs?branch=main&per_page=10",token,{},f);
-    const runs = data?.workflow_runs;
-    const action = decide(runs,scheduledTime,now());
-    const latest = runs[0] ? {
-      id:runs[0].id,status:runs[0].status,conclusion:runs[0].conclusion,created_at:runs[0].created_at
-    } : null;
-    const observed = {...result,latest,runCount:runs.length};
-    if (action !== "due") return {...observed,action};
-    if (!enabled) return {...observed,action:"would-dispatch"};
-
-    // Never retry an ambiguous dispatch within this invocation. The next
-    // scheduled tick queries GitHub again. The native workflow retains
-    // its concurrency group and its own idempotent provisioning checks.
-    if (isStale(scheduledTime,now())) return {...observed,action:"stale-event"};
-    const dispatch = await github(WORKFLOW_PATH+"/dispatches",token,{
-      method:"POST",body:JSON.stringify({ref:"main"})
-    },f);
-    if (!Number.isSafeInteger(dispatch?.workflow_run_id) || dispatch.workflow_run_id <= 0) {
-      throw Error("dispatch response missing run ID; inspect GitHub before retrying");
+    for (const task of tasks) {
+      try {
+        record(await runTask(task,base(task),scheduledTime,now,enabled,token,f));
+      } catch (error) {
+        // A failed workflow lookup or dispatch cannot prevent an independent
+        // task from being considered. Log only the task and sanitized outcome.
+        record({...base(task),action:"error"});
+        failed.push(error);
+      }
     }
-    return {...observed,action:"dispatched",runId:dispatch.workflow_run_id};
+    if (failed.length) throw new AggregateError(failed, "scheduled workflow task failed");
+    return results;
   } finally {
     await github("/installation/token",token,{method:"DELETE"},f);
   }
@@ -100,7 +141,7 @@ export async function schedule(env, scheduledTime, f=fetch, nowMs) {
 
 export default {
   async scheduled(controller, env) {
-    const result = await schedule(env,controller.scheduledTime);
-    console.log(JSON.stringify(result));
+    await schedule(env,controller.scheduledTime,fetch,undefined,
+      result => console.log(JSON.stringify(result)));
   }
 };

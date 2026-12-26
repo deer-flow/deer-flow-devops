@@ -1,0 +1,4 @@
+[
+  { "workflow": "poll-upstream-proposals.yml", "intervalMinutes": 10 },
+  { "workflow": "register-extensions.yml", "intervalMinutes": 30 }
+]
