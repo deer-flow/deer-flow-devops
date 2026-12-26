@@ -1,0 +1,20 @@
+# Initial allowlisted batch. Review any main/workflow drift before changing hashes.
+devops_ref = "c35fdfbf0c51f8dc8340e055cc55f0536c5bad9e"
+
+[[targets]]
+repository = "deerflow-extension-notebook-preview"
+base_sha = "1cf9300ff4b25b2ff8085f91c3c5bdec4d1a65d2"
+host_ref = "14d1fb83fb27d34f9afd253c0b1518f0229fd528"
+ci_blob = "de5f7632b731ab4bb1d8c70af52dd092ccab2c69"
+release_blob = "d129fa37e140201834e350d779b60fecf17aa893"
+hook = "hooks/notebook-preview.sh"
+maintainer = "jabrailkhalil"
+
+[[targets]]
+repository = "deerflow-extension-opendockit"
+base_sha = "d9414af13882a9278fb2b3c4949d7b1856f5a50c"
+host_ref = "67acf28bdc15a2e252708817b397e192eccd587a"
+ci_blob = "46ee94dc47be21b8fddd79c7f2b94462be6c54c2"
+release_blob = "8185db85d319bc4618cd2f04c86d9ded324b1066"
+hook = "hooks/opendockit.sh"
+maintainer = "hyeonsang010716"
