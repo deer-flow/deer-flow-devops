@@ -172,8 +172,44 @@ Once the new PR check is in place and verified, adapt the existing release
 workflow to the lightweight template, preserving any extension-specific
 packaging/publishing requirements. Do not remove the ordinary compatibility
 job or scheduled main check. Candidate results are useful before merging a
-version PR; after publishing, the author submits a Registry PR for the exact
-version and its compatibility checks. No workflow here writes to Registry.
+version PR; after publishing, the Registry record for the exact version is
+opened automatically, as described next.
+
+## Register published releases
+
+`Register published extensions` runs at minute 41 of each hour and opens a
+draft pull request in `deer-flow/deer-flow-registry` for every extension
+release the Registry does not record yet. Select **Run workflow** on `main` to
+check the same work immediately; the `extension` input limits it to one Seed
+manifest, and `dry_run` reports the changes without opening anything.
+
+The Registry records one compatibility entry per published version, so
+registering a release used to be manual work for the author: open a Registry
+pull request, copy the catalog record into `catalog/extensions/<name>.json`,
+wait for the published-wheel verification, and merge the result. The
+automation finds the newest published wheel on PyPI, writes the catalog
+record and opens the draft. The Registry compatibility CI still tests that
+published wheel and records the verified hosts in the pull request, and a
+maintainer still reviews and merges it.
+
+```sh
+python3 scripts/register_extension.py --discover
+python3 scripts/register_extension.py --extension trajectory --dry-run
+```
+
+A new record uses the extension's packaged `deerflow-extension.json` manifest
+when it ships one, so the Registry derives the display name, summary and icon
+from the extension itself. Without a manifest the record carries the PyPI
+summary and the repository README. An existing record keeps its category,
+maintainers and earlier verified hosts; only the new version is added.
+
+Review the category, the maintainers under `support.maintainers` and
+`requires_deerflow` before merging the draft.
+
+The job needs the provisioning GitHub App installed on
+`deer-flow/deer-flow-registry` with Contents and Pull requests write access,
+using `PROVISIONING_APP_ID` and `PROVISIONING_APP_PRIVATE_KEY` from the
+`provisioning` environment.
 
 ## Extension seed manifests
 
