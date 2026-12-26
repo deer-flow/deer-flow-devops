@@ -203,6 +203,13 @@ from the extension itself. Without a manifest the record carries the PyPI
 summary and the repository README. An existing record keeps its category,
 maintainers and earlier verified hosts; only the new version is added.
 
+The draft mentions individual maintainers from the existing Registry record.
+For a first registration (or when no individual is recorded), it uses the
+reviewed Terraform/Seed CODEOWNERS declarations instead. It never guesses
+from the release publisher, mentions organization teams, assigns review
+permissions, or changes catalog maintainer metadata. A dry run previews the
+mentions without sending a notification.
+
 Review the category, the maintainers under `support.maintainers` and
 `requires_deerflow` before merging the draft.
 
