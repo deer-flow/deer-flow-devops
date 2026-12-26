@@ -33,9 +33,11 @@ jobs:
     with:
       host_ref: v2.2.0
       devops_ref: ${{ github.sha }}
-      source_repository: deer-flow/deerflow-extension-boost
-      source_ref: 6833840f2352169eb716bfde060467e1074995bf
-      base_ref: 1c7e98e025cbbee65da0087bdfe8a29ac53f80e6
+      # A published extension whose packaged manifest the host accepts, and whose
+      # version bumped between these two commits.
+      source_repository: deer-flow/deerflow-extension-report-sections
+      source_ref: 8f946a454116206ccf07a95c36ff354b7cb00700
+      base_ref: 66e89ac477f7bbedf1fa7d7c099e216722323f61
 
   smoke-unchanged:
     name: Verify unchanged project.version skips extra tests
@@ -44,6 +46,6 @@ jobs:
     with:
       host_ref: v2.2.0
       devops_ref: ${{ github.sha }}
-      source_repository: deer-flow/deerflow-extension-boost
-      source_ref: 6833840f2352169eb716bfde060467e1074995bf
-      base_ref: c6adf7c85ce4be16b872e83d91effd97e6c82d1b
+      source_repository: deer-flow/deerflow-extension-report-sections
+      source_ref: bd546de954e42483d0fb2f5ae414f0b5b56f6467
+      base_ref: 8f946a454116206ccf07a95c36ff354b7cb00700
