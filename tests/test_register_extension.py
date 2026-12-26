@@ -480,6 +480,19 @@ class MaintainerNotificationTest(unittest.TestCase):
         content = api.call_args_list[-2].kwargs["payload"]["content"]
         self.assertEqual(json.loads(base64.b64decode(content)), entry)
 
+    def test_checklist_distinguishes_verified_hosts_from_claimed_range(self):
+        body = register.pull_body(EXTENSION, "0.1.0", "demo.json", None, SOURCE, RELEASE)
+        self.assertIn(
+            "- [ ] Check that `verified_hosts` matches the passing host rows in the "
+            "Extension Compatibility Report for this package version.",
+            body,
+        )
+        self.assertIn(
+            "- [ ] Leave `requires_deerflow` unset unless a host version range is explicitly supported.",
+            body,
+        )
+        self.assertNotIn("`requires_deerflow` reflects the hosts the extension claims", body)
+
     def test_no_mentions_when_no_maintainer_is_known(self):
         body = register.pull_body(EXTENSION, "0.1.0", "demo.json", None, SOURCE, RELEASE, [])
         self.assertNotIn("@", body)

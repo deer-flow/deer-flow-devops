@@ -414,7 +414,10 @@ def pull_body(extension, version, filename, existing_file, source, release, main
         "- [ ] The package name and version match the published release.\n"
         "- [ ] The category is correct.\n"
         "- [ ] The maintainers are listed under `support.maintainers`.\n"
-        "- [ ] `requires_deerflow` reflects the hosts the extension claims.\n"
+        "- [ ] Check that `verified_hosts` matches the passing host rows in the "
+        "Extension Compatibility Report for this package version.\n"
+        "- [ ] Leave `requires_deerflow` unset unless a host version range is "
+        "explicitly supported.\n"
         "- [ ] The documentation manifest path is correct.\n"
     )
 

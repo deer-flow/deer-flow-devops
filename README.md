@@ -210,8 +210,11 @@ from the release publisher, mentions organization teams, assigns review
 permissions, or changes catalog maintainer metadata. A dry run previews the
 mentions without sending a notification.
 
-Review the category, the maintainers under `support.maintainers` and
-`requires_deerflow` before merging the draft.
+Review the category and the maintainers under `support.maintainers` before
+merging the draft. Check this package version's `verified_hosts` against the
+passing host rows in the bot's Extension Compatibility Report: a successful
+overall workflow does not mean every host passed. Leave `requires_deerflow`
+unset unless a host version range is explicitly supported.
 
 An organization administrator has to install the provisioning GitHub App on
 `deer-flow/deer-flow-registry` once, with Contents and Pull requests write
