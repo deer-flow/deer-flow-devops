@@ -287,6 +287,12 @@ record and opens the draft. The Registry compatibility CI still tests that
 published wheel and records the verified hosts in the pull request, and a
 maintainer still reviews and merges it.
 
+Public PyPI and catalog JSON reads retry temporary connection failures and
+HTTP 429/500/502/503/504 at most twice, with 2s and 4s backoff (respecting
+server retry delays up to 30s). Permanent errors and exhausted retries still
+fail the run; a missing PyPI package (404) is not retried. Retry diagnostics
+are written to stderr so discovery output remains machine-readable.
+
 ```sh
 python3 scripts/register_extension.py --discover
 python3 scripts/register_extension.py --extension trajectory --dry-run

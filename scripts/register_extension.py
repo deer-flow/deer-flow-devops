@@ -14,14 +14,19 @@ still reviews and merges the draft.
 
 import argparse
 import base64
+import errno
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 if __package__:
@@ -56,11 +61,56 @@ def api(endpoint, *, method="GET", payload=None):
     ).stdout
 
 
+def transient_network_error(error):
+    reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    if isinstance(reason, socket.gaierror):
+        return reason.errno == socket.EAI_AGAIN
+    return isinstance(reason, (TimeoutError, ConnectionError)) or (
+        isinstance(reason, OSError)
+        and reason.errno in {errno.ETIMEDOUT, errno.ENETUNREACH, errno.EHOSTUNREACH}
+    )
+
+
+def retry_after(headers):
+    value = headers.get("Retry-After") if headers else None
+    if not value:
+        return 0
+    try:
+        if value.isascii() and value.isdecimal():
+            return int(value)
+        date = parsedate_to_datetime(value)
+        if date.tzinfo is None:
+            date = date.replace(tzinfo=timezone.utc)
+        return max(0, date.timestamp() - time.time())
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def fetch_json(url):
-    """Read a public JSON document."""
+    """Read public JSON, retrying only temporary transport or HTTP failures."""
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.load(response)
+    for attempt in range(3):
+        delay = 2 ** (attempt + 1)
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            if attempt == 2 or error.code not in {429, 500, 502, 503, 504}:
+                raise
+            delay = max(delay, retry_after(error.headers))
+            if delay > 30:
+                # Let the next scheduled scan retry instead of ignoring the server.
+                raise
+            reason = f"HTTP {error.code}"
+            error.close()
+        except OSError as error:
+            if attempt == 2 or not transient_network_error(error):
+                raise
+            reason = type(error).__name__
+        # Discovery stdout is written directly into GITHUB_OUTPUT.
+        print(f"Temporary error fetching {url} ({reason}); retrying in {delay:g}s",
+              file=sys.stderr, flush=True)
+        time.sleep(delay)
 
 
 def api_json(path):

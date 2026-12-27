@@ -2,11 +2,13 @@ import argparse
 import base64
 import io
 import json
+import ssl
 import subprocess
 import unittest
+import urllib.error
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from scripts import register_extension as register
 
@@ -75,6 +77,92 @@ def http_error(code):
         raise urllib.error.HTTPError("https://api.github.com", code, "error", {}, None)
 
     return fail
+
+
+class PublicJsonRetryTest(unittest.TestCase):
+    def response(self):
+        return io.BytesIO(json.dumps(pypi_release()).encode())
+
+    def test_pypi_recovers_from_wrapped_tls_handshake_timeout(self):
+        error = urllib.error.URLError(TimeoutError("TLS handshake timed out"))
+        stderr = io.StringIO()
+        stdout = io.StringIO()
+        with patch("urllib.request.urlopen", side_effect=[error, self.response()]) as open_url, \
+                patch("time.sleep") as sleep, redirect_stderr(stderr), redirect_stdout(stdout):
+            release = register.published_release("deerflow-extension-demo")
+        self.assertEqual(release["version"], "0.1.0")
+        self.assertEqual(open_url.call_count, 2)
+        sleep.assert_called_once_with(2)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("retry", stderr.getvalue().lower())
+
+    def test_discovery_output_survives_a_temporary_pypi_failure(self):
+        stdout = io.StringIO()
+        with patch.object(register, "hosted_extensions", return_value={"demo": EXTENSION}), \
+                patch.object(register, "catalog", return_value={}), \
+                patch.object(register, "source_release", return_value=SOURCE), \
+                patch("urllib.request.urlopen", side_effect=[TimeoutError(), self.response()]), \
+                patch("time.sleep"), redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+            register.run(argparse.Namespace(discover=True, extension="", dry_run=False))
+        self.assertEqual(stdout.getvalue(), 'extensions=["demo"]\n')
+
+    def test_retries_raw_timeout_and_transient_http_error(self):
+        url = register.PYPI_URL.format(package="deerflow-extension-demo")
+        error = urllib.error.HTTPError(url, 503, "unavailable", {}, None)
+        with patch("urllib.request.urlopen", side_effect=[TimeoutError(), error, self.response()]) as open_url, \
+                patch("time.sleep") as sleep, redirect_stderr(io.StringIO()):
+            self.assertEqual(register.published_release("deerflow-extension-demo")["version"], "0.1.0")
+        self.assertEqual(open_url.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [call(2), call(4)])
+
+    def test_exhaustion_stays_an_error_not_an_unpublished_release(self):
+        with patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")) as open_url, \
+                patch("time.sleep") as sleep, redirect_stderr(io.StringIO()):
+            with self.assertRaises(TimeoutError):
+                register.published_release("deerflow-extension-demo")
+        self.assertEqual(open_url.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [call(2), call(4)])
+
+    def test_missing_package_is_not_retried(self):
+        url = register.PYPI_URL.format(package="deerflow-extension-demo")
+        error = urllib.error.HTTPError(url, 404, "not found", {}, None)
+        with patch("urllib.request.urlopen", side_effect=error) as open_url, patch("time.sleep") as sleep:
+            self.assertIsNone(register.published_release("deerflow-extension-demo"))
+        open_url.assert_called_once()
+        sleep.assert_not_called()
+
+    def test_permanent_tls_error_is_not_retried(self):
+        error = urllib.error.URLError(ssl.SSLCertVerificationError("certificate verification failed"))
+        with patch("urllib.request.urlopen", side_effect=error) as open_url, patch("time.sleep") as sleep:
+            with self.assertRaises(urllib.error.URLError):
+                register.published_release("deerflow-extension-demo")
+        open_url.assert_called_once()
+        sleep.assert_not_called()
+
+    def test_malformed_json_is_not_retried(self):
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(b"invalid")) as open_url, \
+                patch("time.sleep") as sleep:
+            with self.assertRaises(json.JSONDecodeError):
+                register.published_release("deerflow-extension-demo")
+        open_url.assert_called_once()
+        sleep.assert_not_called()
+
+    def test_rate_limit_respects_retry_after(self):
+        url = register.PYPI_URL.format(package="deerflow-extension-demo")
+        error = urllib.error.HTTPError(url, 429, "rate limited", {"Retry-After": "7"}, None)
+        with patch("urllib.request.urlopen", side_effect=[error, self.response()]), \
+                patch("time.sleep") as sleep, redirect_stderr(io.StringIO()):
+            self.assertEqual(register.published_release("deerflow-extension-demo")["version"], "0.1.0")
+        sleep.assert_called_once_with(7)
+
+    def test_long_retry_after_defers_to_next_scheduled_run(self):
+        url = register.PYPI_URL.format(package="deerflow-extension-demo")
+        error = urllib.error.HTTPError(url, 429, "rate limited", {"Retry-After": "120"}, None)
+        with patch("urllib.request.urlopen", side_effect=error) as open_url, patch("time.sleep") as sleep:
+            with self.assertRaises(urllib.error.HTTPError):
+                register.published_release("deerflow-extension-demo")
+        open_url.assert_called_once()
+        sleep.assert_not_called()
 
 
 class PublishedReleaseTest(unittest.TestCase):
