@@ -301,15 +301,20 @@ python3 scripts/register_extension.py --extension trajectory --dry-run
 A new record uses the extension's packaged `deerflow-extension.json` manifest
 when it ships one, so the Registry derives the display name, summary and icon
 from the extension itself. Without a manifest the record carries the PyPI
-summary and the repository README. An existing record keeps its category,
-maintainers and earlier verified hosts; only the new version is added.
+summary and the repository README. For a first registration, the draft also
+proposes `support.maintainers` from explicit repository-specific `maintain`
+collaborator grants in reviewed Terraform. Organization-side team members,
+other permission levels and release publishers are not inferred as public
+support contacts. If no such grant is declared, the field is left for human
+review. An existing record keeps its category, maintainers (including an absent
+or empty field) and earlier verified hosts; only the new version is added.
 
 The draft mentions individual maintainers from the existing Registry record.
 For a first registration (or when no individual is recorded), it uses the
-reviewed Terraform/Seed CODEOWNERS declarations instead. It never guesses
-from the release publisher, mentions organization teams, assigns review
-permissions, or changes catalog maintainer metadata. A dry run previews the
-mentions without sending a notification.
+reviewed Terraform/Seed CODEOWNERS declarations; this can include organization
+reviewers who are not listed as public support contacts. No teams are mentioned,
+no permission changes are made, and the human review gate is unchanged. A dry
+run previews the proposed catalog entry and mentions without sending a notification.
 
 Review the category and the maintainers under `support.maintainers` before
 merging the draft. Check this package version's `verified_hosts` against the

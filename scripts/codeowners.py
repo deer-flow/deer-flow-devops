@@ -62,6 +62,39 @@ def owners(extension_id, declaration):
     ]
 
 
+def repository_maintainers(extension_id, declaration):
+    """Return explicitly declared outside maintainers for this repository.
+
+    Team membership is an organization-side review/maintenance role and does
+    not establish who should be listed as a plugin's public support contact.
+    Only literal repository-specific Maintain grants are proposed here.
+    """
+    owners(extension_id, declaration)  # validate the reviewed Seed declaration
+    repository_key = extension_id.replace("-", "_")
+    repository = re.search(
+        rf'resource "github_repository" "{re.escape(repository_key)}" \{{([^}}]*)\}}',
+        declaration,
+    )
+    if repository is None or not re.search(
+        rf'^\s*name\s*=\s*"deerflow-extension-{re.escape(extension_id)}"\s*$',
+        repository.group(1), re.MULTILINE,
+    ):
+        raise ValueError("Declaration does not match the extension repository")
+    result = []
+    for body in re.findall(
+        r'resource "github_repository_collaborator" "[^"]+" \{([^}]*)\}', declaration
+    ):
+        if not re.search(r'^\s*permission\s*=\s*"maintain"\s*$', body, re.MULTILINE):
+            continue
+        if not re.search(
+            rf'^\s*repository\s*=\s*github_repository\.{re.escape(repository_key)}\.name\s*$',
+            body, re.MULTILINE,
+        ):
+            continue
+        result.extend(block_logins(body, "github_repository_collaborator"))
+    return result
+
+
 if __name__ == "__main__":
     extension_id = sys.argv[1] if len(sys.argv) > 1 else ""
     if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", extension_id):

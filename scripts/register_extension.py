@@ -30,9 +30,9 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 if __package__:
-    from .codeowners import owners
+    from .codeowners import owners, repository_maintainers
 else:
-    from codeowners import owners
+    from codeowners import owners, repository_maintainers
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = "deer-flow/deer-flow-registry"
@@ -356,6 +356,11 @@ def build_entry(extension, version, existing, source):
                 "issue_url": f"https://github.com/{extension['id']}/issues",
             },
         }
+        maintainers = initial_catalog_maintainers(extension)
+        if maintainers:
+            entry["support"]["maintainers"] = [
+                {"type": "github-user", "login": login} for login in maintainers
+            ]
         path = manifest_at(extension, source["commit"], extension["package"])
         if path:
             entry["documentation"] = {"manifest_path": path["path"]}
@@ -413,7 +418,22 @@ def provisioned_maintainers(extension):
     return valid_maintainer_logins(ref[1:] for ref in refs if ref.startswith("@") and "/" not in ref)
 
 
-def registration_maintainers(extension, entry):
+def initial_catalog_maintainers(extension):
+    """Suggest only explicit repository Maintain grants in a new draft record."""
+    slug = extension.get("slug", "")
+    if not isinstance(slug, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
+        return []
+    if extension.get("id") != f"{UPSTREAM}/{PACKAGE_PREFIX}{slug}":
+        return []
+    try:
+        declaration = (ROOT / "terraform" / f"{slug}.tf").read_text(encoding="utf-8")
+        return valid_maintainer_logins(repository_maintainers(slug, declaration))
+    except (OSError, ValueError) as error:
+        print(f"Cannot resolve catalog maintainers for {slug}: {type(error).__name__}", file=sys.stderr)
+        return []
+
+
+def registration_maintainers(extension, entry, *, first_registration=False):
     """Prefer curated Registry contacts; fall back to reviewed provisioning records."""
     support = entry.get("support")
     records = support.get("maintainers", []) if isinstance(support, dict) else []
@@ -423,6 +443,10 @@ def registration_maintainers(extension, entry):
         record.get("login") for record in records
         if isinstance(record, dict) and record.get("type") == "github-user"
     )
+    if first_registration:
+        # Keep organization-side approval contacts on first registration even
+        # though only the extension maintainer is proposed for public support.
+        return valid_maintainer_logins([*provisioned_maintainers(extension), *logins])
     return logins or provisioned_maintainers(extension)
 
 
@@ -494,7 +518,7 @@ def open_registration_pull_request(extension, version, entry, filename, existing
     api(f"repos/{REGISTRY}/contents/{CATALOG_DIRECTORY}/{filename}", method="PUT", payload=payload)
     title = pull_title(extension, version, existing_sha)
     body = pull_body(extension, version, filename, existing_sha, source, release,
-                     registration_maintainers(extension, entry))
+                     registration_maintainers(extension, entry, first_registration=not existing_sha))
     pull = json.loads(api(f"repos/{REGISTRY}/pulls", method="POST", payload={
         "title": title,
         "body": body,
@@ -534,7 +558,7 @@ def register(extension, version, source, release, dry_run=False):
     if dry_run:
         print(f"{extension['package']} {version} -> {CATALOG_DIRECTORY}/{filename}")
         print(json.dumps(entry, ensure_ascii=False, indent=2))
-        print("Maintainer mentions: " + (" ".join("@" + login for login in registration_maintainers(extension, entry)) or "(none)"))
+        print("Maintainer mentions: " + (" ".join("@" + login for login in registration_maintainers(extension, entry, first_registration=not sha)) or "(none)"))
         return None
     url = open_registration_pull_request(
         extension, version, entry, filename, sha, source, release
