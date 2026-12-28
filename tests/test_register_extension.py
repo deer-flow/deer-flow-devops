@@ -276,6 +276,62 @@ class ManifestTest(unittest.TestCase):
 
 
 class BuildEntryTest(unittest.TestCase):
+    @patch.object(register, "manifest_at", return_value={"path": "demo/deerflow-extension.json", "manifest": {"id": "community.demo", "locales": {}}})
+    def test_first_registration_records_explicit_extension_maintainer(self, manifest):
+        extension = register.hosted_extensions()["vicevox"]
+        entry = register.build_entry(extension, "0.1.0", None, SOURCE)
+        self.assertEqual(entry["support"].get("maintainers"), [
+            {"type": "github-user", "login": "zhom"},
+        ])
+        self.assertEqual(entry["compatibility"], {"0.1.0": {}})
+
+    @patch.object(register, "manifest_at", return_value={"path": "demo/deerflow-extension.json", "manifest": {"id": "community.demo", "locales": {}}})
+    def test_first_registration_without_explicit_maintainer_does_not_guess(self, manifest):
+        extension = register.hosted_extensions()["agent-teams"]
+        entry = register.build_entry(extension, "0.1.0", None, SOURCE)
+        self.assertNotIn("maintainers", entry["support"])
+
+    @patch.object(register, "manifest_at", return_value={"path": "demo/deerflow-extension.json", "manifest": {"id": "community.demo", "locales": {}}})
+    def test_initial_contacts_exclude_read_write_admin_and_unrelated_repo(self, manifest):
+        declaration = (ROOT / "terraform/vicevox.tf").read_text()
+        declaration += """
+resource "github_repository_collaborator" "second" {
+  for_each = toset(["second-maintainer", "ZHOM"])
+  repository = github_repository.vicevox.name
+  permission = "maintain"
+}
+resource "github_repository_collaborator" "writer" {
+  username = "writer"
+  repository = github_repository.vicevox.name
+  permission = "write"
+}
+resource "github_repository_collaborator" "admin" {
+  username = "org-admin"
+  repository = github_repository.vicevox.name
+  permission = "admin"
+}
+resource "github_repository_collaborator" "unrelated" {
+  username = "other-maintainer"
+  repository = github_repository.other.name
+  permission = "maintain"
+}
+"""
+        extension = register.hosted_extensions()["vicevox"]
+        with patch.object(Path, "read_text", return_value=declaration):
+            entry = register.build_entry(extension, "0.1.0", None, SOURCE)
+        self.assertEqual(entry["support"].get("maintainers"), [
+            {"type": "github-user", "login": "zhom"},
+            {"type": "github-user", "login": "second-maintainer"},
+        ])
+
+    def test_existing_missing_or_empty_maintainers_remains_curated(self):
+        extension = register.hosted_extensions()["vicevox"]
+        for support in ({"level": "community-listed"}, {"level": "community-listed", "maintainers": []}):
+            with self.subTest(support=support):
+                existing = {"support": dict(support), "compatibility": {"0.1.0": {}}}
+                entry = register.build_entry(extension, "0.2.0", existing, SOURCE)
+                self.assertEqual(entry["support"], support)
+
     @patch.object(register, "manifest_at")
     def test_new_record_uses_the_packaged_manifest(self, manifest):
         manifest.return_value = {
@@ -524,6 +580,18 @@ class PullRequestTest(unittest.TestCase):
 
 
 class MaintainerNotificationTest(unittest.TestCase):
+    def test_first_registration_keeps_organization_contact_in_mentions(self):
+        entry = {"support": {"maintainers": [{"type": "github-user", "login": "zhom"}]}}
+        extension = register.hosted_extensions()["vicevox"]
+        with patch.object(register, "api") as api, patch.object(register, "branch_exists", return_value=True):
+            api.side_effect = lambda endpoint, **kwargs: (
+                json.dumps({"html_url": "https://github.com/deer-flow/deer-flow-registry/pull/1"})
+                if endpoint.endswith("/pulls") else ""
+            )
+            register.open_registration_pull_request(extension, "0.1.0", entry, "vicevox.json", None, SOURCE, RELEASE)
+        self.assertIn("@zhfeng @zhom", api.call_args_list[-1].kwargs["payload"]["body"])
+        self.assertEqual(register.registration_maintainers(extension, entry), ["zhom"])
+
     def test_first_registration_uses_reviewed_provisioning_contacts(self):
         skill = {"slug": "skill-review"}
         self.assertEqual(
