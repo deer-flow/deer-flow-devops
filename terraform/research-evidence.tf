@@ -18,7 +18,7 @@ resource "github_team" "research_evidence" {
 }
 
 resource "github_team_membership" "research_evidence" {
-  for_each = toset(["zhfeng"])
+  for_each = toset(["zhfeng", "willemjiang"])
   team_id  = github_team.research_evidence.id
   username = each.key
   role     = "maintainer"
@@ -27,13 +27,6 @@ resource "github_team_membership" "research_evidence" {
 resource "github_team_repository" "research_evidence" {
   team_id    = github_team.research_evidence.id
   repository = github_repository.research_evidence.name
-  permission = "maintain"
-}
-
-resource "github_repository_collaborator" "research_evidence" {
-  for_each   = toset(["willemjiang"])
-  repository = github_repository.research_evidence.name
-  username   = each.key
   permission = "maintain"
 }
 
