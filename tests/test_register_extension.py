@@ -165,6 +165,133 @@ class PublicJsonRetryTest(unittest.TestCase):
         sleep.assert_not_called()
 
 
+class GitHubRateLimitTest(unittest.TestCase):
+    def test_short_reset_is_honored(self):
+        error = urllib.error.HTTPError(
+            "https://api.github.com", 403, "rate limit exceeded",
+            {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1010"}, None,
+        )
+        with patch("urllib.request.urlopen", side_effect=[error, io.BytesIO(b'{"ok": true}')]) as request, \
+                patch("time.time", return_value=1000), patch("time.sleep") as sleep, redirect_stderr(io.StringIO()):
+            self.assertEqual(register.api_json("repos/deer-flow/demo/releases/latest"), {"ok": True})
+        self.assertEqual(request.call_count, 2)
+        sleep.assert_called_once_with(10)
+
+    def test_long_limit_is_reported_without_retry(self):
+        error = urllib.error.HTTPError(
+            "https://api.github.com", 429, "rate limited", {"Retry-After": "120"}, None,
+        )
+        stderr = io.StringIO()
+        with patch("urllib.request.urlopen", side_effect=error) as request, patch("time.sleep") as sleep, redirect_stderr(stderr):
+            with self.assertRaises(urllib.error.HTTPError):
+                register.api_json("repos/deer-flow/demo/releases/latest")
+        request.assert_called_once()
+        sleep.assert_not_called()
+        self.assertIn("defer", stderr.getvalue().lower())
+
+    def test_secondary_rate_limit_without_delay_is_deferred(self):
+        error = urllib.error.HTTPError(
+            "https://api.github.com", 403, "Forbidden", {},
+            io.BytesIO(b'{"message":"You have exceeded a secondary rate limit."}'),
+        )
+        stderr = io.StringIO()
+        with patch("urllib.request.urlopen", side_effect=error) as request, patch("time.sleep") as sleep, redirect_stderr(stderr):
+            with self.assertRaises(urllib.error.HTTPError):
+                register.api_json("repos/deer-flow/demo/releases/latest")
+        request.assert_called_once()
+        sleep.assert_not_called()
+        self.assertIn("defer", stderr.getvalue().lower())
+
+    def test_wait_budget_is_shared_across_retries(self):
+        def limit():
+            return urllib.error.HTTPError(
+                "https://api.github.com", 429, "rate limited", {"Retry-After": "20"}, None,
+            )
+        with patch("urllib.request.urlopen", side_effect=[limit(), limit()]) as request, patch("time.sleep") as sleep, redirect_stderr(io.StringIO()):
+            with self.assertRaises(urllib.error.HTTPError):
+                register.api_json("repos/deer-flow/demo/releases/latest")
+        self.assertEqual(request.call_count, 2)
+        sleep.assert_called_once_with(20)
+
+    def test_permission_denied_is_not_a_rate_limit(self):
+        error = urllib.error.HTTPError("https://api.github.com", 403, "Forbidden", {}, None)
+        stderr = io.StringIO()
+        with patch("urllib.request.urlopen", side_effect=error) as request, patch("time.sleep") as sleep, redirect_stderr(stderr):
+            with self.assertRaises(urllib.error.HTTPError):
+                register.api_json("repos/deer-flow/demo/releases/latest")
+        request.assert_called_once()
+        sleep.assert_not_called()
+        self.assertNotIn("defer", stderr.getvalue().lower())
+
+
+class EarlyDeduplicationTest(unittest.TestCase):
+    def invoke(self, **kwargs):
+        register.run(argparse.Namespace(discover=False, extension="demo", dry_run=False, **kwargs))
+
+    def test_discovery_does_not_read_github_source(self):
+        stdout = io.StringIO()
+        with patch.object(register, "hosted_extensions", return_value={"demo": EXTENSION}), \
+                patch.object(register, "catalog", return_value={}), \
+                patch.object(register, "published_release", return_value=RELEASE), \
+                patch.object(register, "source_release", side_effect=AssertionError("unnecessary GitHub read")), redirect_stdout(stdout):
+            register.run(argparse.Namespace(discover=True, extension="demo", dry_run=False))
+        self.assertEqual(stdout.getvalue(), 'extensions=["demo"]\n')
+
+    def test_existing_draft_avoids_github_source(self):
+        with patch.object(register, "hosted_extensions", return_value={"demo": EXTENSION}), \
+                patch.object(register, "catalog", return_value={}), \
+                patch.object(register, "published_release", return_value=RELEASE), \
+                patch.object(register, "open_pull_requests", return_value=[]), \
+                patch.object(register, "duplicate_registration", return_value=(36, "registered")), \
+                patch.object(register, "source_release", side_effect=AssertionError("unnecessary GitHub read")), \
+                patch.object(register, "open_registration_pull_request") as opener, redirect_stdout(io.StringIO()):
+            self.invoke()
+        opener.assert_not_called()
+
+    def test_live_main_record_avoids_github_source_even_if_pages_lags(self):
+        with patch.object(register, "open_pull_requests", return_value=[]), \
+                patch.object(register, "catalog_file", return_value=({"compatibility": {"0.1.0": {}}}, "sha")), \
+                patch.object(register, "source_release", side_effect=AssertionError("unnecessary GitHub read")), redirect_stdout(io.StringIO()):
+            self.assertIsNone(register.register(EXTENSION, "0.1.0", RELEASE))
+
+    def test_existing_branch_avoids_github_source(self):
+        with patch.object(register, "open_pull_requests", return_value=[]), \
+                patch.object(register, "branch_exists", return_value=True), \
+                patch.object(register, "catalog_file", side_effect=[(None, None), ({"compatibility": {"0.1.0": {}}}, "sha")]), \
+                patch.object(register, "source_release", side_effect=AssertionError("unnecessary GitHub read")), redirect_stdout(io.StringIO()):
+            self.assertIsNone(register.register(EXTENSION, "0.1.0", RELEASE))
+
+    def test_new_candidate_without_source_never_opens_pr(self):
+        with patch.object(register, "hosted_extensions", return_value={"demo": EXTENSION}), \
+                patch.object(register, "catalog", return_value={}), \
+                patch.object(register, "published_release", return_value=RELEASE), \
+                patch.object(register, "open_pull_requests", return_value=[]), \
+                patch.object(register, "duplicate_registration", return_value=(None, None)), \
+                patch.object(register, "branch_exists", return_value=False), \
+                patch.object(register, "catalog_file", return_value=(None, None)), \
+                patch.object(register, "source_release", return_value=None) as source, \
+                patch.object(register, "open_registration_pull_request") as opener, redirect_stderr(io.StringIO()):
+            self.invoke()
+        source.assert_called_once_with(EXTENSION, "0.1.0")
+        opener.assert_not_called()
+
+    def test_new_candidate_verifies_source_once_before_opening(self):
+        with patch.object(register, "hosted_extensions", return_value={"demo": EXTENSION}), \
+                patch.object(register, "catalog", return_value={}), \
+                patch.object(register, "published_release", return_value=RELEASE), \
+                patch.object(register, "open_pull_requests", return_value=[]), \
+                patch.object(register, "duplicate_registration", return_value=(None, None)), \
+                patch.object(register, "branch_exists", return_value=False), \
+                patch.object(register, "catalog_file", return_value=(None, None)), \
+                patch.object(register, "source_release", return_value=SOURCE) as source, \
+                patch.object(register, "manifest_at", return_value={"path": "demo/deerflow-extension.json", "manifest": {"category": "other"}}), \
+                patch.object(register, "open_registration_pull_request", return_value="https://example.invalid/pr") as opener, redirect_stdout(io.StringIO()):
+            self.invoke()
+        source.assert_called_once_with(EXTENSION, "0.1.0")
+        self.assertEqual(opener.call_args.args[-2:], (SOURCE, RELEASE))
+        self.assertIn("0.1.0", opener.call_args.args[2]["compatibility"])
+
+
 class PublishedReleaseTest(unittest.TestCase):
     @patch.object(register, "fetch_json", return_value=pypi_release())
     def test_wheel_release_is_published(self, fetch):
@@ -221,7 +348,7 @@ class CandidateTest(unittest.TestCase):
     def test_unregistered_release_is_a_candidate(self, published, source):
         entries = {"deer-flow/deerflow-extension-demo": {"compatibility": {"0.0.9": {}}}}
         found = register.candidates({"demo": EXTENSION}, entries)
-        self.assertEqual([(slug, version) for slug, _, version, _, _ in found], [("demo", "0.1.0")])
+        self.assertEqual([(slug, version) for slug, _, version, _ in found], [("demo", "0.1.0")])
 
     @patch.object(register, "source_release", return_value=SOURCE)
     @patch.object(register, "published_release", return_value=RELEASE)
@@ -235,9 +362,10 @@ class CandidateTest(unittest.TestCase):
 
     @patch.object(register, "source_release", return_value=None)
     @patch.object(register, "published_release", return_value=RELEASE)
-    def test_pypi_only_version_is_not_a_candidate(self, published, source):
-        """A version without a source release never reaches the Registry."""
-        self.assertEqual(register.candidates({"demo": EXTENSION}, {}), [])
+    def test_pypi_only_version_is_only_a_potential_candidate(self, published, source):
+        """Discovery does not claim source verification; registration checks it."""
+        self.assertEqual(register.candidates({"demo": EXTENSION}, {}), [("demo", EXTENSION, "0.1.0", RELEASE)])
+        source.assert_not_called()
 
 
 class DiscoveryOutputTest(unittest.TestCase):
@@ -246,20 +374,22 @@ class DiscoveryOutputTest(unittest.TestCase):
     @patch.object(register, "source_release", return_value=None)
     @patch.object(register, "published_release", return_value=RELEASE)
     @patch.object(register, "catalog", return_value={})
-    def test_skipped_candidate_keeps_stdout_machine_readable(self, catalog, published, source):
+    def test_potential_candidate_keeps_stdout_machine_readable(self, catalog, published, source):
         stdout = io.StringIO()
         with redirect_stdout(stdout):
-            register.run(argparse.Namespace(discover=True, extension="", dry_run=False))
-        self.assertEqual(stdout.getvalue(), 'extensions=[]\n')
+            register.run(argparse.Namespace(discover=True, extension="vicevox", dry_run=False))
+        self.assertEqual(stdout.getvalue(), 'extensions=["vicevox"]\n')
+        source.assert_not_called()
 
     @patch.object(register, "source_release", return_value=None)
     @patch.object(register, "published_release", return_value=RELEASE)
     @patch.object(register, "catalog", return_value={})
-    def test_diagnostic_goes_to_stderr(self, catalog, published, source):
+    def test_discovery_does_not_emit_source_diagnostics(self, catalog, published, source):
         stderr = io.StringIO()
         with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
-            register.run(argparse.Namespace(discover=True, extension="", dry_run=False))
-        self.assertIn("no published source release", stderr.getvalue())
+            register.run(argparse.Namespace(discover=True, extension="vicevox", dry_run=False))
+        self.assertEqual(stderr.getvalue(), "")
+        source.assert_not_called()
 
 
 class ManifestTest(unittest.TestCase):
@@ -557,12 +687,12 @@ class PullRequestTest(unittest.TestCase):
     @patch.object(register, "duplicate_registration", return_value=(7, "registered"))
     @patch.object(register, "open_pull_requests", return_value=[])
     def test_duplicate_pull_request_is_not_opened(self, pulls, duplicate):
-        self.assertIsNone(register.register(EXTENSION, "0.1.0", SOURCE, RELEASE))
+        self.assertIsNone(register.register(EXTENSION, "0.1.0", RELEASE))
 
     @patch.object(register, "duplicate_registration", return_value=(8, "unreadable"))
     @patch.object(register, "open_pull_requests", return_value=[])
     def test_unreadable_pull_request_is_not_opened(self, pulls, duplicate):
-        self.assertIsNone(register.register(EXTENSION, "0.1.0", SOURCE, RELEASE))
+        self.assertIsNone(register.register(EXTENSION, "0.1.0", RELEASE))
 
     @patch.object(register, "open_registration_pull_request")
     @patch.object(register, "manifest_at")
@@ -575,7 +705,8 @@ class PullRequestTest(unittest.TestCase):
             "path": "deerflow_extension_demo/deerflow-extension.json",
             "manifest": {"id": "community.demo", "locales": {}},
         }
-        self.assertIsNone(register.register(EXTENSION, "0.1.0", SOURCE, RELEASE, dry_run=True))
+        with patch.object(register, "source_release", return_value=SOURCE):
+            self.assertIsNone(register.register(EXTENSION, "0.1.0", RELEASE, dry_run=True))
         opener.assert_not_called()
 
 

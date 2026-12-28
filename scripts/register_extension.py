@@ -124,8 +124,48 @@ def api_json(path):
         "User-Agent": "deer-flow-devops-register",
     }
     request = urllib.request.Request(f"https://api.github.com/{path}", headers=headers)
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.load(response)
+    remaining_wait = 30
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            headers = error.headers or {}
+            delay = retry_after(headers)
+            # A generic 403 can mean a permission denial. Retry only confirmed
+            # primary/secondary rate limits, not all forbidden responses.
+            exhausted = headers.get("X-RateLimit-Remaining") == "0"
+            limited = error.code == 429 or (
+                error.code == 403 and (exhausted or delay > 0 or
+                                       "rate limit" in str(error.reason).lower())
+            )
+            if error.code == 403 and not limited and error.fp is not None:
+                # Secondary limits can identify themselves only in the JSON
+                # error message. Never print the response body.
+                try:
+                    message = json.loads(error.read(8192)).get("message", "")
+                    limited = isinstance(message, str) and "rate limit" in message.lower()
+                except (ValueError, AttributeError, OSError):
+                    pass
+            if not limited:
+                raise
+            if exhausted:
+                try:
+                    reset_delay = int(headers.get("X-RateLimit-Reset", "")) - time.time()
+                    delay = max(delay, reset_delay)
+                except (TypeError, ValueError, OverflowError):
+                    pass
+            # GitHub recommends at least a minute without a usable limit header.
+            delay = max(delay, 2 ** (attempt + 1)) if delay > 0 else 60
+            if attempt == 2 or delay > remaining_wait:
+                print(f"GitHub API rate limited {path}; defer to the next scheduled registration scan.",
+                      file=sys.stderr, flush=True)
+                raise
+            print(f"GitHub API rate limited {path}; retrying in {delay:g}s",
+                  file=sys.stderr, flush=True)
+            error.close()
+            time.sleep(delay)
+            remaining_wait -= delay
 
 
 def hosted_extensions():
@@ -212,7 +252,11 @@ def catalog():
 
 
 def candidates(extensions, entries):
-    """Published releases the Registry does not record yet."""
+    """Potential registrations from PyPI and the published Registry only.
+
+    A candidate is not a verified source release. The registration job checks
+    the live Registry and GitHub release before creating a draft.
+    """
     found = []
     for slug in sorted(extensions):
         extension = extensions[slug]
@@ -223,15 +267,7 @@ def candidates(extensions, entries):
         entry = entries.get(extension["id"])
         if entry and version in entry.get("compatibility", {}):
             continue
-        source = source_release(extension, version)
-        if not source:
-            # Diagnostics must not reach the workflow output file.
-            print(
-                f"{extension['package']} {version} has no published source release; skipping.",
-                file=sys.stderr,
-            )
-            continue
-        found.append((slug, extension, version, source, release))
+        found.append((slug, extension, version, release))
     return found
 
 
@@ -529,7 +565,7 @@ def open_registration_pull_request(extension, version, entry, filename, existing
     return pull["html_url"]
 
 
-def register(extension, version, source, release, dry_run=False):
+def register(extension, version, release, dry_run=False):
     """Register one published release, unless it is already handled."""
     filename = f"{extension['slug']}.json"
     pulls = open_pull_requests()
@@ -546,13 +582,23 @@ def register(extension, version, source, release, dry_run=False):
                 "same record but could not be read; not opening a conflicting pull request."
             )
         return None
-    branch = branch_name(extension, version)
-    on_branch = branch_exists(branch)
-    # Reuse the record on the branch, if it exists, so no earlier change is lost.
-    existing, sha = catalog_file(filename, ref=branch if on_branch else "main")
+    # Pages may lag behind the merged catalog. Always check the live main
+    # record before asking the extension repository for release metadata.
+    existing, sha = catalog_file(filename)
     if existing and version in existing.get("compatibility", {}):
-        where = f"branch {branch}" if on_branch else "the Registry"
-        print(f"{extension['package']} {version} is already recorded on {where}.")
+        print(f"{extension['package']} {version} is already recorded on the Registry.")
+        return None
+    branch = branch_name(extension, version)
+    if branch_exists(branch):
+        # Reuse the record on the branch, never reset an earlier change.
+        existing, sha = catalog_file(filename, ref=branch)
+        if existing and version in existing.get("compatibility", {}):
+            print(f"{extension['package']} {version} is already recorded on branch {branch}.")
+            return None
+    source = source_release(extension, version)
+    if not source:
+        print(f"{extension['package']} {version} has no published source release; skipping.",
+              file=sys.stderr)
         return None
     entry = build_entry(extension, version, existing, source)
     if dry_run:
@@ -575,7 +621,7 @@ def discover(args):
             raise SystemExit(f"Unknown extension: {args.extension}")
         extensions = {args.extension: extensions[args.extension]}
     entries = catalog()
-    return [slug for slug, extension, version, source, release in candidates(extensions, entries)]
+    return [slug for slug, extension, version, release in candidates(extensions, entries)]
 
 
 def run(args):
@@ -588,8 +634,8 @@ def run(args):
             raise SystemExit(f"Unknown extension: {args.extension}")
         extensions = {args.extension: extensions[args.extension]}
     entries = catalog()
-    for slug, extension, version, source, release in candidates(extensions, entries):
-        register(extension, version, source, release, dry_run=args.dry_run)
+    for slug, extension, version, release in candidates(extensions, entries):
+        register(extension, version, release, dry_run=args.dry_run)
 
 
 def main():
