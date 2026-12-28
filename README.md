@@ -293,6 +293,21 @@ server retry delays up to 30s). Permanent errors and exhausted retries still
 fail the run; a missing PyPI package (404) is not retried. Retry diagnostics
 are written to stderr so discovery output remains machine-readable.
 
+Discovery uses only PyPI and the published catalog to identify potential
+registrations; it does not query GitHub source releases or claim source
+verification. Each registration job first checks open Registry PRs (including
+forks at the exact head), the live main record, and any existing registration
+branch. Already handled versions skip all extension-repository source reads.
+A new candidate must still have a matching published GitHub Release and tag.
+
+Anonymous GitHub source reads distinguish actual HTTP 403/429 rate limits from
+ordinary 403 permission errors. They honor Retry-After and the rate-limit
+reset header, with at most two retries and a total 30-second wait budget per
+read. A longer delay or exhausted budget reports a deferral and fails the
+affected job explicitly so the next scheduled scan can retry; no missing or
+unverified release is admitted. The Registry-scoped write token is never sent
+to the public extension-repository API.
+
 ```sh
 python3 scripts/register_extension.py --discover
 python3 scripts/register_extension.py --extension trajectory --dry-run
