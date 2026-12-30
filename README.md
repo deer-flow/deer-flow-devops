@@ -132,14 +132,17 @@ The baseline is required within the workflow. The final stable check name
 configuration; it succeeds for unchanged versions, and fails if candidate
 planning/build or required compatibility checks fail. Do not require dynamic
 matrix job names or informational checks. A latest stable host not explicitly supported and
-latest main are informational: failures are visible in each target job and
-summary but do not block a dev-only extension's version PR. Maintainers can
+latest main are informational. A candidate wheel whose explicit Extension API
+requirement excludes an informational host is reported as `not_applicable`;
+installation, tests and successful receipts are skipped. Genuine failures
+remain visible, and an incompatible or failed required host still blocks the
+version policy. Maintainers can
 declare additional required stable host tags in the shared host policy below.
 Do so only when committing to support that host;
 a prior compatibility receipt is not a support policy.
 
 The candidate source distribution and wheel are built together by `uv build`
-(the wheel is built from the sdist). The same wheel is installed on each locked
+(the wheel is built from the sdist). The same wheel is installed on each applicable locked
 host. Successful checks upload an attempt-scoped `candidate-compatibility`
 receipt containing source SHA, version, host SHA/version/API, wheel checksum
 and CI run, plus the actual dependency version delta between the locked

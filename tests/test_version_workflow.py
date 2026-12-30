@@ -87,6 +87,66 @@ class VersionHostPlanTest(unittest.TestCase):
             plan('v2.2.0', required_stable_refs=['main'], fetch=Mock())
 
 
+class CandidateApiApplicabilityTest(unittest.TestCase):
+    def wheel(self, directory, *requirements, name="deerflow-extension-bots",
+              version="0.1.0"):
+        from zipfile import ZipFile
+        path = Path(directory) / "deerflow_extension_bots-0.1.0-py3-none-any.whl"
+        metadata = f"Metadata-Version: 2.3\nName: {name}\nVersion: {version}\n"
+        metadata += "".join(f"Requires-Dist: {value}\n" for value in requirements)
+        with ZipFile(path, "w") as archive:
+            archive.writestr("deerflow_extension_bots-0.1.0.dist-info/METADATA", metadata)
+        return path
+
+    def assess(self, path, api, required):
+        from scripts.candidate_dependencies import candidate_api_applicable
+        return candidate_api_applicable(
+            path, package="deerflow-extension-bots", candidate_version="0.1.0",
+            host_api=api, required=required)
+
+    def test_incompatible_optional_host_is_not_applicable_but_required_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            wheel = self.wheel(directory, "deerflow-extension-api>=0.2.10,<0.3")
+            self.assertFalse(self.assess(wheel, "0.2.9", False))
+            with self.assertRaisesRegex(ValueError, "required host"):
+                self.assess(wheel, "0.2.9", True)
+            self.assertTrue(self.assess(wheel, "0.2.16", False))
+            self.assertTrue(self.assess(wheel, "0.2.16", True))
+
+    def test_inactive_marker_missing_api_or_bad_metadata_cannot_be_skipped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for requirements in ((), ("deerflow-extension-api>=0.2.10; extra == 'optional'",),
+                                 ("deerflow-extension-api=>0.2.10",)):
+                with self.subTest(requirements=requirements), self.assertRaises(ValueError):
+                    self.assess(self.wheel(directory, *requirements), "0.2.9", False)
+            with self.assertRaises(ValueError):
+                self.assess(self.wheel(directory, "deerflow-extension-api>=0.2.10",
+                                       name="some-other-package"), "0.2.9", False)
+
+    def test_multiple_active_requirements_follow_pep508_and_upper_bounds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            wheel = self.wheel(directory, "deerflow-extension-api>=0.2.10",
+                               "DeerFlow_Extension_API<0.3; extra == ''")
+            self.assertTrue(self.assess(wheel, "0.2.16", False))
+            self.assertFalse(self.assess(wheel, "0.3.0", False))
+
+    def test_candidate_workflow_requires_applicability_for_every_install_test_receipt(self):
+        verifier = (ROOT / ".github/workflows/extension-reusable-candidate-check.yml").read_text()
+        for name in (
+            "Install the exact wheel with the host API and harness constrained",
+            "Smoke test installed report-sections wheel through host loader",
+            "Stage compatibility tests apart from the source package",
+            "Run compatibility tests against the candidate wheel",
+            "Run declared release check", "Write successful candidate test receipt",
+        ):
+            with self.subTest(step=name):
+                step = verifier.split(f"- name: {name}", 1)[1].split("\n      - ", 1)[0]
+                self.assertIn("steps.api-check.outputs.applicable == 'true'", step)
+        upload = verifier.split("uses: actions/upload-artifact@", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("steps.api-check.outputs.applicable == 'true'", upload)
+        self.assertIn("not_applicable", verifier)
+
+
 class VersionWorkflowTest(unittest.TestCase):
     def test_release_uses_trusted_fast_path_or_automatic_read_only_fallback(self):
         template = (ROOT / 'template/extension-release.yml').read_text()
