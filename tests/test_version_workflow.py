@@ -87,6 +87,66 @@ class VersionHostPlanTest(unittest.TestCase):
             plan('v2.2.0', required_stable_refs=['main'], fetch=Mock())
 
 
+class CandidateApiApplicabilityTest(unittest.TestCase):
+    def wheel(self, directory, *requirements, name="deerflow-extension-bots",
+              version="0.1.0"):
+        from zipfile import ZipFile
+        path = Path(directory) / "deerflow_extension_bots-0.1.0-py3-none-any.whl"
+        metadata = f"Metadata-Version: 2.3\nName: {name}\nVersion: {version}\n"
+        metadata += "".join(f"Requires-Dist: {value}\n" for value in requirements)
+        with ZipFile(path, "w") as archive:
+            archive.writestr("deerflow_extension_bots-0.1.0.dist-info/METADATA", metadata)
+        return path
+
+    def assess(self, path, api, required):
+        from scripts.candidate_dependencies import candidate_api_applicable
+        return candidate_api_applicable(
+            path, package="deerflow-extension-bots", candidate_version="0.1.0",
+            host_api=api, required=required)
+
+    def test_incompatible_optional_host_is_not_applicable_but_required_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            wheel = self.wheel(directory, "deerflow-extension-api>=0.2.10,<0.3")
+            self.assertFalse(self.assess(wheel, "0.2.9", False))
+            with self.assertRaisesRegex(ValueError, "required host"):
+                self.assess(wheel, "0.2.9", True)
+            self.assertTrue(self.assess(wheel, "0.2.16", False))
+            self.assertTrue(self.assess(wheel, "0.2.16", True))
+
+    def test_inactive_marker_missing_api_or_bad_metadata_cannot_be_skipped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for requirements in ((), ("deerflow-extension-api>=0.2.10; extra == 'optional'",),
+                                 ("deerflow-extension-api=>0.2.10",)):
+                with self.subTest(requirements=requirements), self.assertRaises(ValueError):
+                    self.assess(self.wheel(directory, *requirements), "0.2.9", False)
+            with self.assertRaises(ValueError):
+                self.assess(self.wheel(directory, "deerflow-extension-api>=0.2.10",
+                                       name="some-other-package"), "0.2.9", False)
+
+    def test_multiple_active_requirements_follow_pep508_and_upper_bounds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            wheel = self.wheel(directory, "deerflow-extension-api>=0.2.10",
+                               "DeerFlow_Extension_API<0.3; extra == ''")
+            self.assertTrue(self.assess(wheel, "0.2.16", False))
+            self.assertFalse(self.assess(wheel, "0.3.0", False))
+
+    def test_candidate_workflow_requires_applicability_for_every_install_test_receipt(self):
+        verifier = (ROOT / ".github/workflows/extension-reusable-candidate-check.yml").read_text()
+        for name in (
+            "Install the exact wheel with the host API and harness constrained",
+            "Smoke test installed report-sections wheel through host loader",
+            "Stage compatibility tests apart from the source package",
+            "Run compatibility tests against the candidate wheel",
+            "Run declared release check", "Write successful candidate test receipt",
+        ):
+            with self.subTest(step=name):
+                step = verifier.split(f"- name: {name}", 1)[1].split("\n      - ", 1)[0]
+                self.assertIn("steps.api-check.outputs.applicable == 'true'", step)
+        upload = verifier.split("uses: actions/upload-artifact@", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("steps.api-check.outputs.applicable == 'true'", upload)
+        self.assertIn("not_applicable", verifier)
+
+
 class VersionWorkflowTest(unittest.TestCase):
     def test_release_uses_trusted_fast_path_or_automatic_read_only_fallback(self):
         template = (ROOT / 'template/extension-release.yml').read_text()
@@ -104,6 +164,150 @@ class VersionWorkflowTest(unittest.TestCase):
         self.assertNotIn('id-token: write', prefix)
         self.assertIn('id-token: write', suffix)
         self.assertNotIn('actions/checkout@', suffix)
+
+    def test_publish_explicitly_requires_verified_assets_despite_skipped_ancestor(self):
+        template = (ROOT / 'template/extension-release.yml').read_text()
+        publish = template.split('  publish:\n', 1)[1].split('  github-release:', 1)[0]
+        self.assertIn("if: ${{ !cancelled() && needs.release-assets.result == 'success' }}", publish)
+
+    def test_github_release_requires_both_successful_jobs(self):
+        template = (ROOT / 'template/extension-release.yml').read_text()
+        release = template.split('  github-release:\n', 1)[1].split('  release-status:', 1)[0]
+        self.assertIn("if: ${{ !cancelled() && needs.publish.result == 'success' && needs.release-assets.result == 'success' }}", release)
+
+    def test_terminal_status_prevents_an_unpublished_green_release(self):
+        template = (ROOT / 'template/extension-release.yml').read_text()
+        self.assertIn('  release-status:\n', template)
+        status = template.split('  release-status:\n', 1)[1]
+        self.assertIn('needs: [prepare, release-assets, publish, github-release]', status)
+        self.assertIn('if: ${{ !cancelled() }}', status)
+        for name in ('prepare', 'release-assets', 'publish', 'github-release'):
+            self.assertIn('needs.' + name + '.result', status)
+
+    def test_real_actions_simulation_matches_production_job_dependencies_and_guards(self):
+        import re
+        template = (ROOT / 'template/extension-release.yml').read_text()
+        simulation = (ROOT / '.github/workflows/release-dag-simulation.yml').read_text()
+        for job in ('fallback', 'release-assets', 'publish', 'github-release', 'release-status'):
+            def scheduling(workflow):
+                block = workflow.split('  ' + job + ':\n', 1)[1]
+                block = re.split(r'^  [a-z-]+:', block, maxsplit=1, flags=re.M)[0]
+                return re.search(r'^    needs:.*$', block, re.M).group(), re.search(
+                    r'^    if:.*(?:\n      [^\n]+)*', block, re.M).group()
+            with self.subTest(job=job):
+                self.assertEqual(scheduling(template), scheduling(simulation))
+        self.assertIn('permissions: {}', simulation)
+        self.assertNotIn('id-token: write', simulation)
+        self.assertNotIn('contents: write', simulation)
+        self.assertNotIn('environment:', simulation)
+        self.assertNotIn('uses:', simulation)
+
+    def test_channel_callers_keep_one_stable_reference_and_no_mutable_tool_checkout(self):
+        ci = (ROOT / 'template/extension-ci-channel-v1.yml').read_text()
+        release = (ROOT / 'template/extension-release-channel-v1.yml').read_text()
+        for caller, file in ((ci, 'extension-channel-ci-v1.yml'), (release, 'extension-channel-release-v1.yml')):
+            self.assertEqual(caller.count('uses: deer-flow/deer-flow-devops/'), 1)
+            self.assertIn(f'{file}@ci-v1', caller)
+            self.assertNotIn('PINNED_DEVOPS_COMMIT', caller)
+        for file in ('extension-channel-ci-v1.yml', 'extension-channel-release-v1.yml'):
+            workflow = (ROOT / '.github/workflows' / file).read_text()
+            self.assertIn('job.workflow_sha', workflow)
+            self.assertIn('job.workflow_repository', workflow)
+            self.assertIn('git -C version-tools rev-parse HEAD', workflow)
+            self.assertNotIn('id-token: write', workflow)
+            self.assertNotIn('contents: write', workflow)
+            self.assertNotIn('pypa/gh-action-pypi-publish', workflow)
+            self.assertNotIn('secrets: inherit', workflow)
+            self.assertNotIn('@ci-v1', workflow)
+        for privileged in ('id-token: write', 'contents: write'):
+            self.assertEqual(release.count(privileged), 1)
+        self.assertIn("needs.release-assets.result == 'success'", release)
+        self.assertIn("needs.publish.result == 'success'", release)
+        self.assertIn('release-status:', release)
+        self.assertNotIn('actions/checkout@', release)
+        self.assertIn('--channel-v1', (ROOT / '.github/workflows/extension-channel-release-v1.yml').read_text())
+
+    def test_local_publisher_independently_checks_actual_release_channel_reference(self):
+        import json
+        from unittest.mock import patch
+        template = (ROOT / 'template/extension-release-channel-v1.yml').read_text()
+        verify = template.split('  verify-channel:\n', 1)[1].split('  publish:', 1)[0]
+        self.assertIn('actions: read', verify)
+        self.assertNotIn('id-token: write', verify)
+        publish = template.split('  publish:\n', 1)[1].split('  github-release:', 1)[0]
+        self.assertIn("needs.verify-channel.result == 'success'", publish)
+        code = textwrap.dedent(verify.split('        run: |\n', 1)[1])
+        sha, source, tip, main = ('a' * 40, 'c' * 40, 'd' * 40, 'e' * 40)
+        repo = 'deer-flow/deerflow-extension-demo'
+        center = 'repos/deer-flow/deer-flow-devops'
+        base = 'deer-flow/deer-flow-devops/.github/workflows/extension-channel-release-v1.yml'
+        run = {'id': 42, 'run_attempt': 2, 'event': 'push', 'path': '.github/workflows/release.yml',
+               'head_branch': 'v0.1.0', 'head_sha': source, 'repository': {'full_name': repo},
+               'head_repository': {'full_name': repo}, 'referenced_workflows': [
+            {'path': base + '@ci-v1', 'ref': 'refs/heads/ci-v1', 'sha': sha}]}
+        env = {'GITHUB_REPOSITORY': repo, 'GITHUB_RUN_ID': '42',
+               'GITHUB_RUN_ATTEMPT': '2', 'GITHUB_EVENT_NAME': 'push', 'GITHUB_REF_NAME': 'v0.1.0',
+               'GITHUB_REF': 'refs/tags/v0.1.0', 'SOURCE_SHA': source,
+               'DEVOPS_REF': sha, 'ARTIFACT_NAME': 'release-assets-2'}
+        channel = {'name': 'ci-v1', 'protected': True, 'commit': {'sha': tip}}
+        main_branch = {'name': 'main', 'protected': True, 'commit': {'sha': main}}
+        def validate(received=run, overrides=None, responses=None):
+            endpoints = {
+                f'repos/{repo}/actions/runs/42/attempts/2': received,
+                f'repos/{repo}/git/ref/tags/v0.1.0': {'ref': 'refs/tags/v0.1.0', 'object': {'type': 'commit', 'sha': source}},
+                center + '/branches/ci-v1': channel,
+                center + '/branches/main': main_branch,
+                center + '/git/matching-refs/tags/ci-v1': [],
+                center + f'/compare/{sha}...{tip}': {'merge_base_commit': {'sha': sha}, 'status': 'ahead'},
+                center + f'/compare/{tip}...{main}': {'merge_base_commit': {'sha': tip}, 'status': 'ahead'},
+            }
+            endpoints.update(responses or {})
+            def api(command, **kwargs):
+                return json.dumps(endpoints[command[-1]])
+            with patch.dict(os.environ, {**env, **(overrides or {})}, clear=True), \
+                 patch('subprocess.check_output', side_effect=api):
+                exec(code, {})
+        validate()
+        for bad in (
+            {**run, 'run_attempt': 1}, {**run, 'event': 'pull_request'},
+            {**run, 'path': '.github/workflows/other.yml'}, {**run, 'head_branch': 'v0.2.0'},
+            {**run, 'head_sha': 'f' * 40}, {**run, 'head_repository': {'full_name': 'fork/demo'}},
+            {**run, 'repository': {'full_name': 'wrong/demo'}},
+            {**run, 'referenced_workflows': [{'path': base + '@ci-v1', 'ref': 'refs/tags/ci-v1', 'sha': sha}]},
+            {**run, 'referenced_workflows': [{'path': base + '@ci-v1', 'ref': 'refs/heads/ci-v1', 'sha': 'b' * 40}]},
+            {**run, 'referenced_workflows': []},
+        ):
+            with self.subTest(bad=bad), self.assertRaises((AssertionError, ValueError)):
+                validate(bad)
+        for bad in ({'ARTIFACT_NAME': 'release-assets-1'}, {'GITHUB_REF': 'refs/heads/main'},
+                    {'SOURCE_SHA': 'f' * 40}, {'GITHUB_EVENT_NAME': 'workflow_dispatch'}):
+            with self.subTest(bad=bad), self.assertRaises((AssertionError, ValueError)):
+                validate(overrides=bad)
+        for responses in (
+            {f'repos/{repo}/git/ref/tags/v0.1.0': {'ref': 'refs/tags/v0.1.0', 'object': {'type': 'commit', 'sha': 'f' * 40}}},
+            {f'repos/{repo}/git/ref/tags/v0.1.0': {'ref': 'refs/tags/v0.1.0', 'object': {'type': 'tree', 'sha': source}}},
+            {center + '/branches/ci-v1': {**channel, 'protected': False}},
+            {center + '/branches/main': {**main_branch, 'protected': False}},
+            {center + '/git/matching-refs/tags/ci-v1': [{'ref': 'refs/tags/ci-v1'}]},
+            {center + f'/compare/{sha}...{tip}': {'merge_base_commit': {'sha': 'f' * 40}, 'status': 'diverged'}},
+            {center + f'/compare/{tip}...{main}': {'merge_base_commit': {'sha': 'f' * 40}, 'status': 'diverged'}},
+        ):
+            with self.subTest(responses=responses), self.assertRaises((AssertionError, ValueError)):
+                validate(responses=responses)
+        # No promotion during validation, or a later fast-forward, are both safe.
+        validate(responses={center + '/branches/ci-v1': {**channel, 'commit': {'sha': sha}},
+                            center + f'/compare/{sha}...{main}': {'merge_base_commit': {'sha': sha}, 'status': 'ahead'}})
+        validate(responses={center + '/git/matching-refs/tags/ci-v1': [{'ref': 'refs/tags/ci-v1-test'}]})
+        # Annotated and lightweight tags both resolve to the same commit.
+        tag_sha = 'b' * 40
+        validate(responses={f'repos/{repo}/git/ref/tags/v0.1.0': {
+                                'ref': 'refs/tags/v0.1.0', 'object': {'type': 'tag', 'sha': tag_sha}},
+                            f'repos/{repo}/git/tags/{tag_sha}': {'object': {'type': 'commit', 'sha': source}}})
+        with self.assertRaises(ValueError):
+            validate(responses={f'repos/{repo}/git/ref/tags/v0.1.0': {
+                                    'ref': 'refs/tags/v0.1.0', 'object': {'type': 'tag', 'sha': tag_sha}},
+                                f'repos/{repo}/git/tags/{tag_sha}': {'object': {'type': 'tag', 'sha': tag_sha}}})
+
 
     def test_all_seed_manifests_render_shared_policy_with_pinned_workflows(self):
         from scripts.host_policy import read_policy

@@ -1,24 +1,7 @@
 name: Terraform checks
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'terraform/**'
-      - 'extensions/**'
-      - 'scripts/check_extensions.py'
-      - 'scripts/wait_for_terraform_apply.py'
-      - 'tests/test_wait_for_terraform_apply.py'
-      - 'scripts/resolve_extension.py'
-      - 'scripts/provision_extension.py'
-      - 'tests/test_provision_extension.py'
-      - 'scripts/poll_upstream_proposals.py'
-      - 'tests/test_poll_upstream_proposals.py'
-      - '.github/workflows/poll-upstream-proposals.yml'
-      - '.github/workflows/track-upstream-proposals.yml'
-      - 'scripts/codeowners.py'
-      - 'template/extension.tf.tmpl'
-      - '.github/workflows/terraform-check.yml'
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -36,7 +19,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: python3 -m pip install python-hcl2==7.3.1
+      - run: python3 -m pip install python-hcl2==7.3.1 packaging==26.2
       - run: python3 scripts/check_extensions.py
       - run: python3 -B -m unittest discover -s tests
 

@@ -1,0 +1,205 @@
+name: Extension release validation channel v1
+
+on:
+  workflow_call:
+    outputs:
+      artifact_name:
+        description: Verified wheel and sdist artifact in the current run attempt
+        value: ${{ jobs.release-assets.outputs.artifact_name }}
+      devops_ref:
+        description: Exact DevOps revision used for release validation
+        value: ${{ jobs.prepare.outputs.devops_ref }}
+      source_sha:
+        description: Exact reviewed tagged source commit
+        value: ${{ jobs.prepare.outputs.tag_sha }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      devops_ref: ${{ steps.policy.outputs.devops_ref }}
+      reused: ${{ steps.evidence.outputs.reused }}
+      tag_sha: ${{ steps.tag.outputs.sha }}
+      version: ${{ steps.tag.outputs.version }}
+      host_ref: ${{ steps.policy.outputs.host_ref }}
+      required_stable_refs: ${{ steps.policy.outputs.required_stable_refs }}
+      release_check: ${{ steps.policy.outputs.release_check }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          path: extension
+      - name: Require tag commit on main
+        working-directory: extension
+        run: |
+          test "$GITHUB_EVENT_NAME" = push
+          [[ "$GITHUB_REF" == refs/tags/v* ]]
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          git merge-base --is-ancestor HEAD origin/main
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: version-tools
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Read reviewed host policy from the tag tree
+        id: policy
+        env:
+          CENTER_REPO: ${{ job.workflow_repository }}
+          CENTER_REF: ${{ job.workflow_ref }}
+          DEVOPS_REF: ${{ job.workflow_sha }}
+        run: |
+          test "$CENTER_REPO" = deer-flow/deer-flow-devops
+          test "$CENTER_REF" = deer-flow/deer-flow-devops/.github/workflows/extension-channel-release-v1.yml@refs/heads/ci-v1
+          [[ "$DEVOPS_REF" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git -C version-tools rev-parse HEAD)" = "$DEVOPS_REF"
+          echo "devops_ref=$DEVOPS_REF" >> "$GITHUB_OUTPUT"
+          echo "Shared release validation revision: $DEVOPS_REF" >> "$GITHUB_STEP_SUMMARY"
+          python3 version-tools/scripts/host_policy.py extension/.github/deerflow-compatibility.toml >> "$GITHUB_OUTPUT"
+      - name: Match tag to package version and name
+        id: tag
+        working-directory: extension
+        shell: python
+        run: |
+          import os
+          import subprocess
+          import tomllib
+          from pathlib import Path
+
+          project = tomllib.loads(Path('pyproject.toml').read_text())['project']
+          assert project['name'] == os.environ['GITHUB_REPOSITORY'].split('/', 1)[1]
+          assert os.environ['GITHUB_REF_NAME'] == 'v' + project['version']
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('sha=' + subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() + '\n')
+              output.write('version=' + project['version'] + '\n')
+      - name: Verify trusted main candidate evidence or request fallback
+        id: evidence
+        env:
+          DEVOPS_REF: ${{ steps.policy.outputs.devops_ref }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_HOST_REF: ${{ steps.policy.outputs.host_ref }}
+          RELEASE_REQUIRED_STABLE_REFS: ${{ steps.policy.outputs.required_stable_refs }}
+          RELEASE_CHECK: ${{ steps.policy.outputs.release_check }}
+        run: |
+          rc=0
+          python3 version-tools/scripts/release_candidate.py prepare \
+            --extension extension --tools version-tools --devops-ref "$DEVOPS_REF" --channel-v1 \
+            --host-ref "$RELEASE_HOST_REF" --required-stable-refs "$RELEASE_REQUIRED_STABLE_REFS" \
+            --release-check "$RELEASE_CHECK" --output dist || rc=$?
+          case "$rc" in
+            0) echo 'reused=true' >> "$GITHUB_OUTPUT" ;;
+            3) echo 'reused=false' >> "$GITHUB_OUTPUT" ;;
+            *) exit "$rc" ;;
+          esac
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.evidence.outputs.reused == 'true'
+        with:
+          name: verified-main-assets-${{ github.run_attempt }}
+          path: dist/*
+          if-no-files-found: error
+
+  fallback:
+    needs: prepare
+    if: needs.prepare.outputs.reused == 'false'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/extension-reusable-version-ci.yml
+    with:
+      host_ref: ${{ needs.prepare.outputs.host_ref }}
+      required_stable_refs: ${{ needs.prepare.outputs.required_stable_refs }}
+      release_check: ${{ needs.prepare.outputs.release_check == 'true' }}
+      devops_ref: ${{ needs.prepare.outputs.devops_ref }}
+      force_candidate: true
+      source_ref: ${{ needs.prepare.outputs.tag_sha }}
+
+  release-assets:
+    outputs:
+      artifact_name: release-assets-${{ github.run_attempt }}
+    needs: [prepare, fallback]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      ((needs.prepare.outputs.reused == 'true' && needs.fallback.result == 'skipped') ||
+      (needs.prepare.outputs.reused == 'false' && needs.fallback.result == 'success'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.prepare.outputs.reused == 'true'
+        with:
+          name: verified-main-assets-${{ github.run_attempt }}
+          path: dist/
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.prepare.outputs.reused == 'false'
+        with:
+          name: version-candidate-wheel-${{ github.run_attempt }}
+          path: dist/
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.prepare.outputs.reused == 'false'
+        with:
+          name: version-candidate-sdist-${{ github.run_attempt }}
+          path: dist/
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.prepare.outputs.reused == 'false'
+        with:
+          name: candidate-release-evidence-${{ github.run_attempt }}
+          path: evidence/
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: needs.prepare.outputs.reused == 'false'
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ needs.prepare.outputs.devops_ref }}
+          path: version-tools
+          persist-credentials: false
+      - name: Verify sealed fallback assets before publication
+        if: needs.prepare.outputs.reused == 'false'
+        env:
+          DEVOPS_REF: ${{ needs.prepare.outputs.devops_ref }}
+          CENTER_SHA: ${{ job.workflow_sha }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.tag_sha }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_CHECK: ${{ needs.prepare.outputs.release_check }}
+        run: |
+          test "$DEVOPS_REF" = "$CENTER_SHA"
+          test "$(git -C version-tools rev-parse HEAD)" = "$DEVOPS_REF"
+          python3 version-tools/scripts/release_candidate.py verify-bundle \
+            --evidence evidence/release-candidate.json --assets dist \
+            --repository "$GITHUB_REPOSITORY" --source-sha "$SOURCE_SHA" \
+            --version "$VERSION" --devops-ref "$DEVOPS_REF" --release-check "$RELEASE_CHECK"
+      - name: Require exactly one wheel and sdist
+        shell: python
+        run: |
+          from pathlib import Path
+          files = list(Path('dist').iterdir())
+          assert len(files) == 2 and all(p.is_file() and not p.is_symlink() for p in files)
+          assert len(list(Path('dist').glob('*.whl'))) == 1
+          assert len(list(Path('dist').glob('*.tar.gz'))) == 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-assets-${{ github.run_attempt }}
+          path: dist/*
+          if-no-files-found: error
+
+  validation-status:
+    needs: [prepare, release-assets]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          PREPARE: ${{ needs.prepare.result }}
+          ASSETS: ${{ needs.release-assets.result }}
+        run: |
+          test "$PREPARE" = success
+          test "$ASSETS" = success

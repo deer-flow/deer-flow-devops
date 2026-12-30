@@ -132,14 +132,17 @@ The baseline is required within the workflow. The final stable check name
 configuration; it succeeds for unchanged versions, and fails if candidate
 planning/build or required compatibility checks fail. Do not require dynamic
 matrix job names or informational checks. A latest stable host not explicitly supported and
-latest main are informational: failures are visible in each target job and
-summary but do not block a dev-only extension's version PR. Maintainers can
+latest main are informational. A candidate wheel whose explicit Extension API
+requirement excludes an informational host is reported as `not_applicable`;
+installation, tests and successful receipts are skipped. Genuine failures
+remain visible, and an incompatible or failed required host still blocks the
+version policy. Maintainers can
 declare additional required stable host tags in the shared host policy below.
 Do so only when committing to support that host;
 a prior compatibility receipt is not a support policy.
 
 The candidate source distribution and wheel are built together by `uv build`
-(the wheel is built from the sdist). The same wheel is installed on each locked
+(the wheel is built from the sdist). The same wheel is installed on each applicable locked
 host. Successful checks upload an attempt-scoped `candidate-compatibility`
 receipt containing source SHA, version, host SHA/version/API, wheel checksum
 and CI run, plus the actual dependency version delta between the locked
@@ -190,7 +193,11 @@ A separate job checks the sealed fallback evidence against the tag and attempt,
 then uploads only the verified wheel and sdist. The isolated PyPI Trusted
 Publishing job downloads these assets and uses OIDC (and publisher attestations)
 without checking out or executing extension code. GitHub Release uses the same
-artifact, without rebuilding it. If the full candidate attempt fails, rerun the
+artifact, without rebuilding it. Publication explicitly requires successful
+verified assets even when the unused fallback job is skipped; the terminal
+release-status check rejects any incomplete release. No-publish CI exercises
+GitHub's actual scheduling for reuse, fallback and a blocked candidate.
+If the full candidate attempt fails, rerun the
 whole workflow to keep all evidence together, rather than mixing attempts.
 If PyPI succeeded but the GitHub Release failed, recover only the GitHub Release
 from the verified assets; do not republish the same version.
@@ -201,6 +208,13 @@ and the publishing workflow itself; the release job trusts the reviewed
 source and the trusted publisher configuration. Registry independently
 verifies the actual PyPI wheel and retains human admission review. No registry
 admission checks are removed by this change.
+
+#### Opt-in centralized CI channel v1 (pilot, not yet activated)
+
+The [channel v1 design and promotion checklist](docs/ci-channel-v1.md) provides
+a single protected, review-controlled reference instead of refreshing every
+extension repository for ordinary shared CI changes. The current SHA-pinned
+templates and Seed behavior remain supported until a pilot is approved.
 
 #### One reviewed host declaration
 
@@ -287,6 +301,27 @@ record and opens the draft. The Registry compatibility CI still tests that
 published wheel and records the verified hosts in the pull request, and a
 maintainer still reviews and merges it.
 
+Public PyPI and catalog JSON reads retry temporary connection failures and
+HTTP 429/500/502/503/504 at most twice, with 2s and 4s backoff (respecting
+server retry delays up to 30s). Permanent errors and exhausted retries still
+fail the run; a missing PyPI package (404) is not retried. Retry diagnostics
+are written to stderr so discovery output remains machine-readable.
+
+Discovery uses only PyPI and the published catalog to identify potential
+registrations; it does not query GitHub source releases or claim source
+verification. Each registration job first checks open Registry PRs (including
+forks at the exact head), the live main record, and any existing registration
+branch. Already handled versions skip all extension-repository source reads.
+A new candidate must still have a matching published GitHub Release and tag.
+
+Anonymous GitHub source reads distinguish actual HTTP 403/429 rate limits from
+ordinary 403 permission errors. They honor Retry-After and the rate-limit
+reset header, with at most two retries and a total 30-second wait budget per
+read. A longer delay or exhausted budget reports a deferral and fails the
+affected job explicitly so the next scheduled scan can retry; no missing or
+unverified release is admitted. The Registry-scoped write token is never sent
+to the public extension-repository API.
+
 ```sh
 python3 scripts/register_extension.py --discover
 python3 scripts/register_extension.py --extension trajectory --dry-run
@@ -295,15 +330,32 @@ python3 scripts/register_extension.py --extension trajectory --dry-run
 A new record uses the extension's packaged `deerflow-extension.json` manifest
 when it ships one, so the Registry derives the display name, summary and icon
 from the extension itself. Without a manifest the record carries the PyPI
-summary and the repository README. An existing record keeps its category,
-maintainers and earlier verified hosts; only the new version is added.
+summary and the repository README. For a first registration, the draft also
+proposes `support.maintainers` from explicit repository-specific `maintain`
+collaborator grants in reviewed Terraform. Organization-side team members,
+other permission levels and release publishers are not inferred as public
+support contacts. If no such grant is declared, the field is left for human
+review. An existing record keeps its category, maintainers (including an absent
+or empty field), earlier verified hosts and any other curated fields. Each new
+release also checks its conventional documentation manifest at the resolved
+release commit. If the record lacks a manifest reference and the released
+manifest has usable localized display metadata, the same registration draft
+adds `documentation.manifest_path` without deleting the legacy display fields.
+An already configured reference is never overwritten. Missing/invalid manifests
+and missing `zh-CN` are review notes, not reasons to block
+registration. The draft reports changed display fields relative to the published
+catalog snapshot and category differences for human review. The Registry website
+still derives display metadata from its referenced manifest on the extension's
+main branch when rebuilt, so reviewers should check the preview; the registration
+job does not pin or rewrite that site's content. Already registered versions
+remain skipped and no additional PR is opened just for a metadata check.
 
 The draft mentions individual maintainers from the existing Registry record.
 For a first registration (or when no individual is recorded), it uses the
-reviewed Terraform/Seed CODEOWNERS declarations instead. It never guesses
-from the release publisher, mentions organization teams, assigns review
-permissions, or changes catalog maintainer metadata. A dry run previews the
-mentions without sending a notification.
+reviewed Terraform/Seed CODEOWNERS declarations; this can include organization
+reviewers who are not listed as public support contacts. No teams are mentioned,
+no permission changes are made, and the human review gate is unchanged. A dry
+run previews the proposed catalog entry and mentions without sending a notification.
 
 Review the category and the maintainers under `support.maintainers` before
 merging the draft. Check this package version's `verified_hosts` against the

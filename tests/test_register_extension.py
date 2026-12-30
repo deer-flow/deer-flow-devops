@@ -2,11 +2,13 @@ import argparse
 import base64
 import io
 import json
+import ssl
 import subprocess
 import unittest
+import urllib.error
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from scripts import register_extension as register
 
@@ -38,7 +40,7 @@ def github_release(tag="v0.1.0", *, draft=False, prerelease=False):
 
 
 def manifest_document(category=None):
-    document = {"id": "community.demo", "locales": {"en-US": {"title": "Demo"}}}
+    document = {"id": "community.demo", "locales": {"en-US": {"title": "Demo", "description": "Demo description"}}}
     if category:
         document["category"] = category
     return {
@@ -75,6 +77,219 @@ def http_error(code):
         raise urllib.error.HTTPError("https://api.github.com", code, "error", {}, None)
 
     return fail
+
+
+class PublicJsonRetryTest(unittest.TestCase):
+    def response(self):
+        return io.BytesIO(json.dumps(pypi_release()).encode())
+
+    def test_pypi_recovers_from_wrapped_tls_handshake_timeout(self):
+        error = urllib.error.URLError(TimeoutError("TLS handshake timed out"))
+        stderr = io.StringIO()
+        stdout = io.StringIO()
+        with patch("urllib.request.urlopen", side_effect=[error, self.response()]) as open_url, \
+                patch("time.sleep") as sleep, redirect_stderr(stderr), redirect_stdout(stdout):
+            release = register.published_release("deerflow-extension-demo")
+        self.assertEqual(release["version"], "0.1.0")
+        self.assertEqual(open_url.call_count, 2)
+        sleep.assert_called_once_with(2)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("retry", stderr.getvalue().lower())
+
+    def test_discovery_output_survives_a_temporary_pypi_failure(self):
+        stdout = io.StringIO()
+        with patch.object(register, "hosted_extensions", return_value={"demo": EXTENSION}), \
+                patch.object(register, "catalog", return_value={}), \
+                patch.object(register, "source_release", return_value=SOURCE), \
+                patch("urllib.request.urlopen", side_effect=[TimeoutError(), self.response()]), \
+                patch("time.sleep"), redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+            register.run(argparse.Namespace(discover=True, extension="", dry_run=False))
+        self.assertEqual(stdout.getvalue(), 'extensions=["demo"]\n')
+
+    def test_retries_raw_timeout_and_transient_http_error(self):
+        url = register.PYPI_URL.format(package="deerflow-extension-demo")
+        error = urllib.error.HTTPError(url, 503, "unavailable", {}, None)
+        with patch("urllib.request.urlopen", side_effect=[TimeoutError(), error, self.response()]) as open_url, \
+                patch("time.sleep") as sleep, redirect_stderr(io.StringIO()):
+            self.assertEqual(register.published_release("deerflow-extension-demo")["version"], "0.1.0")
+        self.assertEqual(open_url.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [call(2), call(4)])
+
+    def test_exhaustion_stays_an_error_not_an_unpublished_release(self):
+        with patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")) as open_url, \
+                patch("time.sleep") as sleep, redirect_stderr(io.StringIO()):
+            with self.assertRaises(TimeoutError):
+                register.published_release("deerflow-extension-demo")
+        self.assertEqual(open_url.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [call(2), call(4)])
+
+    def test_missing_package_is_not_retried(self):
+        url = register.PYPI_URL.format(package="deerflow-extension-demo")
+        error = urllib.error.HTTPError(url, 404, "not found", {}, None)
+        with patch("urllib.request.urlopen", side_effect=error) as open_url, patch("time.sleep") as sleep:
+            self.assertIsNone(register.published_release("deerflow-extension-demo"))
+        open_url.assert_called_once()
+        sleep.assert_not_called()
+
+    def test_permanent_tls_error_is_not_retried(self):
+        error = urllib.error.URLError(ssl.SSLCertVerificationError("certificate verification failed"))
+        with patch("urllib.request.urlopen", side_effect=error) as open_url, patch("time.sleep") as sleep:
+            with self.assertRaises(urllib.error.URLError):
+                register.published_release("deerflow-extension-demo")
+        open_url.assert_called_once()
+        sleep.assert_not_called()
+
+    def test_malformed_json_is_not_retried(self):
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(b"invalid")) as open_url, \
+                patch("time.sleep") as sleep:
+            with self.assertRaises(json.JSONDecodeError):
+                register.published_release("deerflow-extension-demo")
+        open_url.assert_called_once()
+        sleep.assert_not_called()
+
+    def test_rate_limit_respects_retry_after(self):
+        url = register.PYPI_URL.format(package="deerflow-extension-demo")
+        error = urllib.error.HTTPError(url, 429, "rate limited", {"Retry-After": "7"}, None)
+        with patch("urllib.request.urlopen", side_effect=[error, self.response()]), \
+                patch("time.sleep") as sleep, redirect_stderr(io.StringIO()):
+            self.assertEqual(register.published_release("deerflow-extension-demo")["version"], "0.1.0")
+        sleep.assert_called_once_with(7)
+
+    def test_long_retry_after_defers_to_next_scheduled_run(self):
+        url = register.PYPI_URL.format(package="deerflow-extension-demo")
+        error = urllib.error.HTTPError(url, 429, "rate limited", {"Retry-After": "120"}, None)
+        with patch("urllib.request.urlopen", side_effect=error) as open_url, patch("time.sleep") as sleep:
+            with self.assertRaises(urllib.error.HTTPError):
+                register.published_release("deerflow-extension-demo")
+        open_url.assert_called_once()
+        sleep.assert_not_called()
+
+
+class GitHubRateLimitTest(unittest.TestCase):
+    def test_short_reset_is_honored(self):
+        error = urllib.error.HTTPError(
+            "https://api.github.com", 403, "rate limit exceeded",
+            {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1010"}, None,
+        )
+        with patch("urllib.request.urlopen", side_effect=[error, io.BytesIO(b'{"ok": true}')]) as request, \
+                patch("time.time", return_value=1000), patch("time.sleep") as sleep, redirect_stderr(io.StringIO()):
+            self.assertEqual(register.api_json("repos/deer-flow/demo/releases/latest"), {"ok": True})
+        self.assertEqual(request.call_count, 2)
+        sleep.assert_called_once_with(10)
+
+    def test_long_limit_is_reported_without_retry(self):
+        error = urllib.error.HTTPError(
+            "https://api.github.com", 429, "rate limited", {"Retry-After": "120"}, None,
+        )
+        stderr = io.StringIO()
+        with patch("urllib.request.urlopen", side_effect=error) as request, patch("time.sleep") as sleep, redirect_stderr(stderr):
+            with self.assertRaises(urllib.error.HTTPError):
+                register.api_json("repos/deer-flow/demo/releases/latest")
+        request.assert_called_once()
+        sleep.assert_not_called()
+        self.assertIn("defer", stderr.getvalue().lower())
+
+    def test_secondary_rate_limit_without_delay_is_deferred(self):
+        error = urllib.error.HTTPError(
+            "https://api.github.com", 403, "Forbidden", {},
+            io.BytesIO(b'{"message":"You have exceeded a secondary rate limit."}'),
+        )
+        stderr = io.StringIO()
+        with patch("urllib.request.urlopen", side_effect=error) as request, patch("time.sleep") as sleep, redirect_stderr(stderr):
+            with self.assertRaises(urllib.error.HTTPError):
+                register.api_json("repos/deer-flow/demo/releases/latest")
+        request.assert_called_once()
+        sleep.assert_not_called()
+        self.assertIn("defer", stderr.getvalue().lower())
+
+    def test_wait_budget_is_shared_across_retries(self):
+        def limit():
+            return urllib.error.HTTPError(
+                "https://api.github.com", 429, "rate limited", {"Retry-After": "20"}, None,
+            )
+        with patch("urllib.request.urlopen", side_effect=[limit(), limit()]) as request, patch("time.sleep") as sleep, redirect_stderr(io.StringIO()):
+            with self.assertRaises(urllib.error.HTTPError):
+                register.api_json("repos/deer-flow/demo/releases/latest")
+        self.assertEqual(request.call_count, 2)
+        sleep.assert_called_once_with(20)
+
+    def test_permission_denied_is_not_a_rate_limit(self):
+        error = urllib.error.HTTPError("https://api.github.com", 403, "Forbidden", {}, None)
+        stderr = io.StringIO()
+        with patch("urllib.request.urlopen", side_effect=error) as request, patch("time.sleep") as sleep, redirect_stderr(stderr):
+            with self.assertRaises(urllib.error.HTTPError):
+                register.api_json("repos/deer-flow/demo/releases/latest")
+        request.assert_called_once()
+        sleep.assert_not_called()
+        self.assertNotIn("defer", stderr.getvalue().lower())
+
+
+class EarlyDeduplicationTest(unittest.TestCase):
+    def invoke(self, **kwargs):
+        register.run(argparse.Namespace(discover=False, extension="demo", dry_run=False, **kwargs))
+
+    def test_discovery_does_not_read_github_source(self):
+        stdout = io.StringIO()
+        with patch.object(register, "hosted_extensions", return_value={"demo": EXTENSION}), \
+                patch.object(register, "catalog", return_value={}), \
+                patch.object(register, "published_release", return_value=RELEASE), \
+                patch.object(register, "source_release", side_effect=AssertionError("unnecessary GitHub read")), redirect_stdout(stdout):
+            register.run(argparse.Namespace(discover=True, extension="demo", dry_run=False))
+        self.assertEqual(stdout.getvalue(), 'extensions=["demo"]\n')
+
+    def test_existing_draft_avoids_github_source(self):
+        with patch.object(register, "hosted_extensions", return_value={"demo": EXTENSION}), \
+                patch.object(register, "catalog", return_value={}), \
+                patch.object(register, "published_release", return_value=RELEASE), \
+                patch.object(register, "open_pull_requests", return_value=[]), \
+                patch.object(register, "duplicate_registration", return_value=(36, "registered")), \
+                patch.object(register, "source_release", side_effect=AssertionError("unnecessary GitHub read")), \
+                patch.object(register, "open_registration_pull_request") as opener, redirect_stdout(io.StringIO()):
+            self.invoke()
+        opener.assert_not_called()
+
+    def test_live_main_record_avoids_github_source_even_if_pages_lags(self):
+        with patch.object(register, "open_pull_requests", return_value=[]), \
+                patch.object(register, "catalog_file", return_value=({"compatibility": {"0.1.0": {}}}, "sha")), \
+                patch.object(register, "source_release", side_effect=AssertionError("unnecessary GitHub read")), redirect_stdout(io.StringIO()):
+            self.assertIsNone(register.register(EXTENSION, "0.1.0", RELEASE))
+
+    def test_existing_branch_avoids_github_source(self):
+        with patch.object(register, "open_pull_requests", return_value=[]), \
+                patch.object(register, "branch_exists", return_value=True), \
+                patch.object(register, "catalog_file", side_effect=[(None, None), ({"compatibility": {"0.1.0": {}}}, "sha")]), \
+                patch.object(register, "source_release", side_effect=AssertionError("unnecessary GitHub read")), redirect_stdout(io.StringIO()):
+            self.assertIsNone(register.register(EXTENSION, "0.1.0", RELEASE))
+
+    def test_new_candidate_without_source_never_opens_pr(self):
+        with patch.object(register, "hosted_extensions", return_value={"demo": EXTENSION}), \
+                patch.object(register, "catalog", return_value={}), \
+                patch.object(register, "published_release", return_value=RELEASE), \
+                patch.object(register, "open_pull_requests", return_value=[]), \
+                patch.object(register, "duplicate_registration", return_value=(None, None)), \
+                patch.object(register, "branch_exists", return_value=False), \
+                patch.object(register, "catalog_file", return_value=(None, None)), \
+                patch.object(register, "source_release", return_value=None) as source, \
+                patch.object(register, "open_registration_pull_request") as opener, redirect_stderr(io.StringIO()):
+            self.invoke()
+        source.assert_called_once_with(EXTENSION, "0.1.0")
+        opener.assert_not_called()
+
+    def test_new_candidate_verifies_source_once_before_opening(self):
+        with patch.object(register, "hosted_extensions", return_value={"demo": EXTENSION}), \
+                patch.object(register, "catalog", return_value={}), \
+                patch.object(register, "published_release", return_value=RELEASE), \
+                patch.object(register, "open_pull_requests", return_value=[]), \
+                patch.object(register, "duplicate_registration", return_value=(None, None)), \
+                patch.object(register, "branch_exists", return_value=False), \
+                patch.object(register, "catalog_file", return_value=(None, None)), \
+                patch.object(register, "source_release", return_value=SOURCE) as source, \
+                patch.object(register, "manifest_at", return_value={"path": "demo/deerflow-extension.json", "manifest": {"category": "other"}}), \
+                patch.object(register, "open_registration_pull_request", return_value="https://example.invalid/pr") as opener, redirect_stdout(io.StringIO()):
+            self.invoke()
+        source.assert_called_once_with(EXTENSION, "0.1.0")
+        self.assertEqual(opener.call_args.args[-2:], (SOURCE, RELEASE))
+        self.assertIn("0.1.0", opener.call_args.args[2]["compatibility"])
 
 
 class PublishedReleaseTest(unittest.TestCase):
@@ -133,7 +348,7 @@ class CandidateTest(unittest.TestCase):
     def test_unregistered_release_is_a_candidate(self, published, source):
         entries = {"deer-flow/deerflow-extension-demo": {"compatibility": {"0.0.9": {}}}}
         found = register.candidates({"demo": EXTENSION}, entries)
-        self.assertEqual([(slug, version) for slug, _, version, _, _ in found], [("demo", "0.1.0")])
+        self.assertEqual([(slug, version) for slug, _, version, _ in found], [("demo", "0.1.0")])
 
     @patch.object(register, "source_release", return_value=SOURCE)
     @patch.object(register, "published_release", return_value=RELEASE)
@@ -147,9 +362,10 @@ class CandidateTest(unittest.TestCase):
 
     @patch.object(register, "source_release", return_value=None)
     @patch.object(register, "published_release", return_value=RELEASE)
-    def test_pypi_only_version_is_not_a_candidate(self, published, source):
-        """A version without a source release never reaches the Registry."""
-        self.assertEqual(register.candidates({"demo": EXTENSION}, {}), [])
+    def test_pypi_only_version_is_only_a_potential_candidate(self, published, source):
+        """Discovery does not claim source verification; registration checks it."""
+        self.assertEqual(register.candidates({"demo": EXTENSION}, {}), [("demo", EXTENSION, "0.1.0", RELEASE)])
+        source.assert_not_called()
 
 
 class DiscoveryOutputTest(unittest.TestCase):
@@ -158,20 +374,22 @@ class DiscoveryOutputTest(unittest.TestCase):
     @patch.object(register, "source_release", return_value=None)
     @patch.object(register, "published_release", return_value=RELEASE)
     @patch.object(register, "catalog", return_value={})
-    def test_skipped_candidate_keeps_stdout_machine_readable(self, catalog, published, source):
+    def test_potential_candidate_keeps_stdout_machine_readable(self, catalog, published, source):
         stdout = io.StringIO()
         with redirect_stdout(stdout):
-            register.run(argparse.Namespace(discover=True, extension="", dry_run=False))
-        self.assertEqual(stdout.getvalue(), 'extensions=[]\n')
+            register.run(argparse.Namespace(discover=True, extension="vicevox", dry_run=False))
+        self.assertEqual(stdout.getvalue(), 'extensions=["vicevox"]\n')
+        source.assert_not_called()
 
     @patch.object(register, "source_release", return_value=None)
     @patch.object(register, "published_release", return_value=RELEASE)
     @patch.object(register, "catalog", return_value={})
-    def test_diagnostic_goes_to_stderr(self, catalog, published, source):
+    def test_discovery_does_not_emit_source_diagnostics(self, catalog, published, source):
         stderr = io.StringIO()
         with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
-            register.run(argparse.Namespace(discover=True, extension="", dry_run=False))
-        self.assertIn("no published source release", stderr.getvalue())
+            register.run(argparse.Namespace(discover=True, extension="vicevox", dry_run=False))
+        self.assertEqual(stderr.getvalue(), "")
+        source.assert_not_called()
 
 
 class ManifestTest(unittest.TestCase):
@@ -188,6 +406,62 @@ class ManifestTest(unittest.TestCase):
 
 
 class BuildEntryTest(unittest.TestCase):
+    @patch.object(register, "manifest_at", return_value={"path": "demo/deerflow-extension.json", "manifest": {"id": "community.demo", "locales": {}}})
+    def test_first_registration_records_explicit_extension_maintainer(self, manifest):
+        extension = register.hosted_extensions()["vicevox"]
+        entry = register.build_entry(extension, "0.1.0", None, SOURCE)
+        self.assertEqual(entry["support"].get("maintainers"), [
+            {"type": "github-user", "login": "zhom"},
+        ])
+        self.assertEqual(entry["compatibility"], {"0.1.0": {}})
+
+    @patch.object(register, "manifest_at", return_value={"path": "demo/deerflow-extension.json", "manifest": {"id": "community.demo", "locales": {}}})
+    def test_first_registration_without_explicit_maintainer_does_not_guess(self, manifest):
+        extension = register.hosted_extensions()["agent-teams"]
+        entry = register.build_entry(extension, "0.1.0", None, SOURCE)
+        self.assertNotIn("maintainers", entry["support"])
+
+    @patch.object(register, "manifest_at", return_value={"path": "demo/deerflow-extension.json", "manifest": {"id": "community.demo", "locales": {}}})
+    def test_initial_contacts_exclude_read_write_admin_and_unrelated_repo(self, manifest):
+        declaration = (ROOT / "terraform/vicevox.tf").read_text()
+        declaration += """
+resource "github_repository_collaborator" "second" {
+  for_each = toset(["second-maintainer", "ZHOM"])
+  repository = github_repository.vicevox.name
+  permission = "maintain"
+}
+resource "github_repository_collaborator" "writer" {
+  username = "writer"
+  repository = github_repository.vicevox.name
+  permission = "write"
+}
+resource "github_repository_collaborator" "admin" {
+  username = "org-admin"
+  repository = github_repository.vicevox.name
+  permission = "admin"
+}
+resource "github_repository_collaborator" "unrelated" {
+  username = "other-maintainer"
+  repository = github_repository.other.name
+  permission = "maintain"
+}
+"""
+        extension = register.hosted_extensions()["vicevox"]
+        with patch.object(Path, "read_text", return_value=declaration):
+            entry = register.build_entry(extension, "0.1.0", None, SOURCE)
+        self.assertEqual(entry["support"].get("maintainers"), [
+            {"type": "github-user", "login": "zhom"},
+            {"type": "github-user", "login": "second-maintainer"},
+        ])
+
+    def test_existing_missing_or_empty_maintainers_remains_curated(self):
+        extension = register.hosted_extensions()["vicevox"]
+        for support in ({"level": "community-listed"}, {"level": "community-listed", "maintainers": []}):
+            with self.subTest(support=support):
+                existing = {"support": dict(support), "compatibility": {"0.1.0": {}}}
+                entry = register.build_entry(extension, "0.2.0", existing, SOURCE)
+                self.assertEqual(entry["support"], support)
+
     @patch.object(register, "manifest_at")
     def test_new_record_uses_the_packaged_manifest(self, manifest):
         manifest.return_value = {
@@ -268,6 +542,144 @@ class BuildEntryTest(unittest.TestCase):
         self.assertIn("0.1.0", entry["compatibility"])
         self.assertEqual(entry["compatibility"]["0.2.0"], {})
         self.assertEqual(list(entry["compatibility"]), ["0.1.0", "0.2.0"])
+
+
+class MetadataRefreshTest(unittest.TestCase):
+    def legacy(self):
+        return {
+            "id": EXTENSION["id"], "kind": "extension", "category": "governance",
+            "repository_url": f"https://github.com/{EXTENSION['id']}",
+            "name": "Curated title", "summary": "Curated summary",
+            "docs_url": "https://example.invalid/custom-docs",
+            "distribution": {"type": "pypi", "package": EXTENSION["package"]},
+            "support": {"level": "community-listed", "maintainers": [{"type": "github-user", "login": "octocat"}]},
+            "compatibility": {"0.1.0": {"verified_hosts": [{"version": "2.2.0", "ci_url": "https://example.invalid/ci"}]}},
+        }
+
+    def manifest(self):
+        return {"path": "deerflow_extension_demo/deerflow-extension.json", "manifest": {
+            "id": "community.demo", "category": "workspace", "icon": "file-text",
+            "locales": {"en-US": {"title": "Demo", "description": "English"},
+                        "zh-CN": {"title": "示例", "description": "中文"}},
+            "docs_url": "https://example.invalid/new-docs",
+        }}
+
+    def test_existing_legacy_record_adopts_release_manifest_without_overwriting_fields(self):
+        import copy
+        old = self.legacy()
+        before = copy.deepcopy(old)
+        with patch.object(register, "manifest_at", return_value=self.manifest()) as manifest:
+            entry = register.build_entry(EXTENSION, "0.2.0", old, SOURCE)
+        manifest.assert_called_once_with(EXTENSION, SOURCE["commit"], EXTENSION["package"])
+        self.assertEqual(entry["documentation"], {"manifest_path": self.manifest()["path"]})
+        for key in before:
+            if key != "compatibility":
+                self.assertEqual(entry[key], before[key])
+        self.assertEqual(entry["compatibility"], {**before["compatibility"], "0.2.0": {}})
+
+    def test_invalid_release_manifest_is_not_adopted(self):
+        data = self.manifest()["manifest"]
+        del data["locales"]["zh-CN"]["description"]
+        encoded = {"type": "file", "content": base64.b64encode(json.dumps(data).encode()).decode()}
+        with patch.object(register, "api_json", return_value=encoded), redirect_stderr(io.StringIO()):
+            entry = register.build_entry(EXTENSION, "0.2.0", self.legacy(), SOURCE)
+        self.assertNotIn("documentation", entry)
+
+    def test_manifest_with_credential_bearing_docs_url_is_not_adopted(self):
+        data = self.manifest()["manifest"]
+        data["docs_url"] = "https://user:secret@example.invalid/docs"
+        encoded = {"type": "file", "content": base64.b64encode(json.dumps(data).encode()).decode()}
+        with patch.object(register, "api_json", return_value=encoded), redirect_stderr(io.StringIO()):
+            self.assertIsNone(register.manifest_at(EXTENSION, SOURCE["commit"], EXTENSION["package"]))
+
+    def test_invalid_manifest_data_is_not_used(self):
+        data = self.manifest()["manifest"]
+        del data["locales"]["zh-CN"]["description"]
+        encoded = {"type": "file", "content": base64.b64encode(json.dumps(data).encode()).decode()}
+        with patch.object(register, "api_json", return_value=encoded), redirect_stderr(io.StringIO()):
+            self.assertIsNone(register.manifest_at(EXTENSION, SOURCE["commit"], EXTENSION["package"]))
+
+    def test_existing_documentation_reference_is_not_overwritten(self):
+        old = self.legacy()
+        old["documentation"] = {"manifest_path": "custom/deerflow-extension.json"}
+        with patch.object(register, "manifest_at", return_value=self.manifest()):
+            entry = register.build_entry(EXTENSION, "0.2.0", old, SOURCE)
+        self.assertEqual(entry["documentation"], {"manifest_path": "custom/deerflow-extension.json"})
+
+    def test_missing_manifest_keeps_legacy_record(self):
+        old = self.legacy()
+        with patch.object(register, "manifest_at", return_value=None):
+            entry = register.build_entry(EXTENSION, "0.2.0", old, SOURCE)
+        self.assertNotIn("documentation", entry)
+        self.assertEqual(entry["summary"], "Curated summary")
+
+    def test_release_metadata_differences_are_review_notes_not_curated_field_updates(self):
+        old = self.legacy()
+        published = {**old, "name": "Previous", "summary": "Old", "locales": {"en-US": {"title": "Previous", "description": "Old"}}}
+        notes = []
+        with patch.object(register, "manifest_at", return_value=self.manifest()):
+            entry = register.build_entry(EXTENSION, "0.2.0", old, SOURCE, published_entry=published, metadata_notes=notes)
+        self.assertEqual(entry["category"], "governance")
+        self.assertTrue(any("category" in note for note in notes))
+        self.assertTrue(any("locales" in note for note in notes))
+        body = register.pull_body(EXTENSION, "0.2.0", "demo.json", "sha", SOURCE, RELEASE, metadata_notes=notes)
+        self.assertIn("Metadata review", body)
+        self.assertIn("locales", body)
+
+    def test_metadata_refresh_reuses_the_single_version_registration_draft(self):
+        old = self.legacy()
+        manifest = self.manifest()
+        def respond(endpoint, **kwargs):
+            if endpoint.endswith("/git/ref/heads/main"):
+                return json.dumps({"object": {"sha": "base"}})
+            if endpoint.endswith("/pulls"):
+                return json.dumps({"html_url": "https://example.invalid/pr"})
+            return ""
+        with patch.object(register, "open_pull_requests", return_value=[]),                 patch.object(register, "duplicate_registration", return_value=(None, None)),                 patch.object(register, "catalog_file", return_value=(old, "old-blob")),                 patch.object(register, "branch_exists", return_value=False),                 patch.object(register, "source_release", return_value=SOURCE),                 patch.object(register, "manifest_at", return_value=manifest),                 patch.object(register, "api", side_effect=respond) as api, redirect_stdout(io.StringIO()):
+            self.assertEqual(register.register(EXTENSION, "0.2.0", RELEASE, published_entry=old), "https://example.invalid/pr")
+        writes = [item.kwargs["payload"] for item in api.call_args_list if item.kwargs.get("method") == "PUT"]
+        self.assertEqual(len(writes), 1)
+        entry = json.loads(base64.b64decode(writes[0]["content"]))
+        self.assertEqual(entry["documentation"]["manifest_path"], manifest["path"])
+        self.assertIn("0.1.0", entry["compatibility"])
+        self.assertIn("0.2.0", entry["compatibility"])
+        self.assertEqual(entry["support"], old["support"])
+        prs = [item.kwargs["payload"] for item in api.call_args_list if item.args[0].endswith("/pulls")]
+        self.assertEqual(len(prs), 1)
+        self.assertTrue(prs[0]["draft"])
+        self.assertIn("Added documentation.manifest_path", prs[0]["body"])
+
+    def test_unchanged_linked_manifest_has_no_metadata_review_differences(self):
+        old = self.legacy()
+        data = self.manifest()
+        old["documentation"] = {"manifest_path": data["path"]}
+        manifest = data["manifest"]
+        old["category"] = manifest["category"]
+        published = {**old, "name": "Demo", "summary": "English", "locales": manifest["locales"],
+                     "icon": manifest["icon"], "namespace": manifest["id"], "docs_url": manifest["docs_url"]}
+        notes = []
+        with patch.object(register, "manifest_at", return_value=data):
+            register.build_entry(EXTENSION, "0.2.0", old, SOURCE, published_entry=published, metadata_notes=notes)
+        self.assertEqual(notes, [])
+
+    def test_first_registration_missing_chinese_is_reported_not_blocked(self):
+        data = self.manifest()
+        del data["manifest"]["locales"]["zh-CN"]
+        notes = []
+        with patch.object(register, "manifest_at", return_value=data):
+            entry = register.build_entry(EXTENSION, "0.1.0", None, SOURCE, metadata_notes=notes)
+        self.assertIn("documentation", entry)
+        self.assertTrue(any("zh-CN" in note for note in notes))
+
+    def test_missing_chinese_locale_is_nonblocking_and_reported(self):
+        old = self.legacy()
+        data = self.manifest()
+        del data["manifest"]["locales"]["zh-CN"]
+        notes = []
+        with patch.object(register, "manifest_at", return_value=data):
+            entry = register.build_entry(EXTENSION, "0.2.0", old, SOURCE, metadata_notes=notes)
+        self.assertIn("documentation", entry)
+        self.assertTrue(any("zh-CN" in note for note in notes))
 
 
 class DuplicatePullRequestTest(unittest.TestCase):
@@ -413,12 +825,12 @@ class PullRequestTest(unittest.TestCase):
     @patch.object(register, "duplicate_registration", return_value=(7, "registered"))
     @patch.object(register, "open_pull_requests", return_value=[])
     def test_duplicate_pull_request_is_not_opened(self, pulls, duplicate):
-        self.assertIsNone(register.register(EXTENSION, "0.1.0", SOURCE, RELEASE))
+        self.assertIsNone(register.register(EXTENSION, "0.1.0", RELEASE))
 
     @patch.object(register, "duplicate_registration", return_value=(8, "unreadable"))
     @patch.object(register, "open_pull_requests", return_value=[])
     def test_unreadable_pull_request_is_not_opened(self, pulls, duplicate):
-        self.assertIsNone(register.register(EXTENSION, "0.1.0", SOURCE, RELEASE))
+        self.assertIsNone(register.register(EXTENSION, "0.1.0", RELEASE))
 
     @patch.object(register, "open_registration_pull_request")
     @patch.object(register, "manifest_at")
@@ -431,11 +843,24 @@ class PullRequestTest(unittest.TestCase):
             "path": "deerflow_extension_demo/deerflow-extension.json",
             "manifest": {"id": "community.demo", "locales": {}},
         }
-        self.assertIsNone(register.register(EXTENSION, "0.1.0", SOURCE, RELEASE, dry_run=True))
+        with patch.object(register, "source_release", return_value=SOURCE):
+            self.assertIsNone(register.register(EXTENSION, "0.1.0", RELEASE, dry_run=True))
         opener.assert_not_called()
 
 
 class MaintainerNotificationTest(unittest.TestCase):
+    def test_first_registration_keeps_organization_contact_in_mentions(self):
+        entry = {"support": {"maintainers": [{"type": "github-user", "login": "zhom"}]}}
+        extension = register.hosted_extensions()["vicevox"]
+        with patch.object(register, "api") as api, patch.object(register, "branch_exists", return_value=True):
+            api.side_effect = lambda endpoint, **kwargs: (
+                json.dumps({"html_url": "https://github.com/deer-flow/deer-flow-registry/pull/1"})
+                if endpoint.endswith("/pulls") else ""
+            )
+            register.open_registration_pull_request(extension, "0.1.0", entry, "vicevox.json", None, SOURCE, RELEASE)
+        self.assertIn("@zhfeng @zhom", api.call_args_list[-1].kwargs["payload"]["body"])
+        self.assertEqual(register.registration_maintainers(extension, entry), ["zhom"])
+
     def test_first_registration_uses_reviewed_provisioning_contacts(self):
         skill = {"slug": "skill-review"}
         self.assertEqual(

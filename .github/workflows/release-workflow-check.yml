@@ -1,29 +1,7 @@
 name: Extension version workflow checks
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'template/extension-ci.yml'
-      - 'template/extension-release.yml'
-      - 'scripts/seed_extension.sh'
-      - 'template/extension-host-policy.toml'
-      - 'scripts/host_policy.py'
-      - 'scripts/candidate_dependencies.py'
-      - 'scripts/plan_version_hosts.py'
-      - 'scripts/release_candidate.py'
-      - 'tests/test_release_candidate.py'
-      - 'tests/test_migrate_release.py'
-      - 'patches/**'
-      - 'tests/test_version_workflow.py'
-      - '.github/workflows/extension-reusable-ci.yml'
-      - '.github/workflows/extension-reusable-candidate-check.yml'
-      - '.github/workflows/extension-reusable-version-ci.yml'
-      - '.github/workflows/release-workflow-check.yml'
-      - 'scripts/register_extension.py'
-      - 'tests/test_register_extension.py'
-      - '.github/workflows/register-extension.yml'
-      - '.github/workflows/register-extensions.yml'
+  workflow_call:
 
 permissions:
   contents: read
@@ -35,6 +13,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - run: python3 -m pip install packaging==26.2
       - run: python3 -B -m unittest discover -s tests -p test_version_workflow.py -v
       - run: python3 -B -m unittest discover -s tests -p test_release_candidate.py -v
       - run: python3 -B -m unittest discover -s tests -p test_register_extension.py -v
@@ -97,3 +76,15 @@ jobs:
             --repository deer-flow/deerflow-extension-report-sections \
             --source-sha 8f946a454116206ccf07a95c36ff354b7cb00700 \
             --version 0.1.1 --devops-ref "$DEVOPS_REF"
+
+  smoke-release-dag:
+    name: Release scheduling (no publishing)
+    needs: version-plan
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [reuse, fallback, invalid]
+    permissions: {}
+    uses: ./.github/workflows/release-dag-simulation.yml
+    with:
+      scenario: ${{ matrix.scenario }}

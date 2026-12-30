@@ -1,15 +1,7 @@
 name: Cloudflare scheduler checks
 
 on:
-  pull_request:
-    paths:
-      - 'scheduler/**'
-      - '.github/workflows/scheduler-check.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'scheduler/**'
-      - '.github/workflows/scheduler-check.yml'
+  workflow_call:
 
 permissions:
   contents: read
