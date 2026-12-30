@@ -40,7 +40,7 @@ def github_release(tag="v0.1.0", *, draft=False, prerelease=False):
 
 
 def manifest_document(category=None):
-    document = {"id": "community.demo", "locales": {"en-US": {"title": "Demo"}}}
+    document = {"id": "community.demo", "locales": {"en-US": {"title": "Demo", "description": "Demo description"}}}
     if category:
         document["category"] = category
     return {
@@ -542,6 +542,144 @@ resource "github_repository_collaborator" "unrelated" {
         self.assertIn("0.1.0", entry["compatibility"])
         self.assertEqual(entry["compatibility"]["0.2.0"], {})
         self.assertEqual(list(entry["compatibility"]), ["0.1.0", "0.2.0"])
+
+
+class MetadataRefreshTest(unittest.TestCase):
+    def legacy(self):
+        return {
+            "id": EXTENSION["id"], "kind": "extension", "category": "governance",
+            "repository_url": f"https://github.com/{EXTENSION['id']}",
+            "name": "Curated title", "summary": "Curated summary",
+            "docs_url": "https://example.invalid/custom-docs",
+            "distribution": {"type": "pypi", "package": EXTENSION["package"]},
+            "support": {"level": "community-listed", "maintainers": [{"type": "github-user", "login": "octocat"}]},
+            "compatibility": {"0.1.0": {"verified_hosts": [{"version": "2.2.0", "ci_url": "https://example.invalid/ci"}]}},
+        }
+
+    def manifest(self):
+        return {"path": "deerflow_extension_demo/deerflow-extension.json", "manifest": {
+            "id": "community.demo", "category": "workspace", "icon": "file-text",
+            "locales": {"en-US": {"title": "Demo", "description": "English"},
+                        "zh-CN": {"title": "示例", "description": "中文"}},
+            "docs_url": "https://example.invalid/new-docs",
+        }}
+
+    def test_existing_legacy_record_adopts_release_manifest_without_overwriting_fields(self):
+        import copy
+        old = self.legacy()
+        before = copy.deepcopy(old)
+        with patch.object(register, "manifest_at", return_value=self.manifest()) as manifest:
+            entry = register.build_entry(EXTENSION, "0.2.0", old, SOURCE)
+        manifest.assert_called_once_with(EXTENSION, SOURCE["commit"], EXTENSION["package"])
+        self.assertEqual(entry["documentation"], {"manifest_path": self.manifest()["path"]})
+        for key in before:
+            if key != "compatibility":
+                self.assertEqual(entry[key], before[key])
+        self.assertEqual(entry["compatibility"], {**before["compatibility"], "0.2.0": {}})
+
+    def test_invalid_release_manifest_is_not_adopted(self):
+        data = self.manifest()["manifest"]
+        del data["locales"]["zh-CN"]["description"]
+        encoded = {"type": "file", "content": base64.b64encode(json.dumps(data).encode()).decode()}
+        with patch.object(register, "api_json", return_value=encoded), redirect_stderr(io.StringIO()):
+            entry = register.build_entry(EXTENSION, "0.2.0", self.legacy(), SOURCE)
+        self.assertNotIn("documentation", entry)
+
+    def test_manifest_with_credential_bearing_docs_url_is_not_adopted(self):
+        data = self.manifest()["manifest"]
+        data["docs_url"] = "https://user:secret@example.invalid/docs"
+        encoded = {"type": "file", "content": base64.b64encode(json.dumps(data).encode()).decode()}
+        with patch.object(register, "api_json", return_value=encoded), redirect_stderr(io.StringIO()):
+            self.assertIsNone(register.manifest_at(EXTENSION, SOURCE["commit"], EXTENSION["package"]))
+
+    def test_invalid_manifest_data_is_not_used(self):
+        data = self.manifest()["manifest"]
+        del data["locales"]["zh-CN"]["description"]
+        encoded = {"type": "file", "content": base64.b64encode(json.dumps(data).encode()).decode()}
+        with patch.object(register, "api_json", return_value=encoded), redirect_stderr(io.StringIO()):
+            self.assertIsNone(register.manifest_at(EXTENSION, SOURCE["commit"], EXTENSION["package"]))
+
+    def test_existing_documentation_reference_is_not_overwritten(self):
+        old = self.legacy()
+        old["documentation"] = {"manifest_path": "custom/deerflow-extension.json"}
+        with patch.object(register, "manifest_at", return_value=self.manifest()):
+            entry = register.build_entry(EXTENSION, "0.2.0", old, SOURCE)
+        self.assertEqual(entry["documentation"], {"manifest_path": "custom/deerflow-extension.json"})
+
+    def test_missing_manifest_keeps_legacy_record(self):
+        old = self.legacy()
+        with patch.object(register, "manifest_at", return_value=None):
+            entry = register.build_entry(EXTENSION, "0.2.0", old, SOURCE)
+        self.assertNotIn("documentation", entry)
+        self.assertEqual(entry["summary"], "Curated summary")
+
+    def test_release_metadata_differences_are_review_notes_not_curated_field_updates(self):
+        old = self.legacy()
+        published = {**old, "name": "Previous", "summary": "Old", "locales": {"en-US": {"title": "Previous", "description": "Old"}}}
+        notes = []
+        with patch.object(register, "manifest_at", return_value=self.manifest()):
+            entry = register.build_entry(EXTENSION, "0.2.0", old, SOURCE, published_entry=published, metadata_notes=notes)
+        self.assertEqual(entry["category"], "governance")
+        self.assertTrue(any("category" in note for note in notes))
+        self.assertTrue(any("locales" in note for note in notes))
+        body = register.pull_body(EXTENSION, "0.2.0", "demo.json", "sha", SOURCE, RELEASE, metadata_notes=notes)
+        self.assertIn("Metadata review", body)
+        self.assertIn("locales", body)
+
+    def test_metadata_refresh_reuses_the_single_version_registration_draft(self):
+        old = self.legacy()
+        manifest = self.manifest()
+        def respond(endpoint, **kwargs):
+            if endpoint.endswith("/git/ref/heads/main"):
+                return json.dumps({"object": {"sha": "base"}})
+            if endpoint.endswith("/pulls"):
+                return json.dumps({"html_url": "https://example.invalid/pr"})
+            return ""
+        with patch.object(register, "open_pull_requests", return_value=[]),                 patch.object(register, "duplicate_registration", return_value=(None, None)),                 patch.object(register, "catalog_file", return_value=(old, "old-blob")),                 patch.object(register, "branch_exists", return_value=False),                 patch.object(register, "source_release", return_value=SOURCE),                 patch.object(register, "manifest_at", return_value=manifest),                 patch.object(register, "api", side_effect=respond) as api, redirect_stdout(io.StringIO()):
+            self.assertEqual(register.register(EXTENSION, "0.2.0", RELEASE, published_entry=old), "https://example.invalid/pr")
+        writes = [item.kwargs["payload"] for item in api.call_args_list if item.kwargs.get("method") == "PUT"]
+        self.assertEqual(len(writes), 1)
+        entry = json.loads(base64.b64decode(writes[0]["content"]))
+        self.assertEqual(entry["documentation"]["manifest_path"], manifest["path"])
+        self.assertIn("0.1.0", entry["compatibility"])
+        self.assertIn("0.2.0", entry["compatibility"])
+        self.assertEqual(entry["support"], old["support"])
+        prs = [item.kwargs["payload"] for item in api.call_args_list if item.args[0].endswith("/pulls")]
+        self.assertEqual(len(prs), 1)
+        self.assertTrue(prs[0]["draft"])
+        self.assertIn("Added documentation.manifest_path", prs[0]["body"])
+
+    def test_unchanged_linked_manifest_has_no_metadata_review_differences(self):
+        old = self.legacy()
+        data = self.manifest()
+        old["documentation"] = {"manifest_path": data["path"]}
+        manifest = data["manifest"]
+        old["category"] = manifest["category"]
+        published = {**old, "name": "Demo", "summary": "English", "locales": manifest["locales"],
+                     "icon": manifest["icon"], "namespace": manifest["id"], "docs_url": manifest["docs_url"]}
+        notes = []
+        with patch.object(register, "manifest_at", return_value=data):
+            register.build_entry(EXTENSION, "0.2.0", old, SOURCE, published_entry=published, metadata_notes=notes)
+        self.assertEqual(notes, [])
+
+    def test_first_registration_missing_chinese_is_reported_not_blocked(self):
+        data = self.manifest()
+        del data["manifest"]["locales"]["zh-CN"]
+        notes = []
+        with patch.object(register, "manifest_at", return_value=data):
+            entry = register.build_entry(EXTENSION, "0.1.0", None, SOURCE, metadata_notes=notes)
+        self.assertIn("documentation", entry)
+        self.assertTrue(any("zh-CN" in note for note in notes))
+
+    def test_missing_chinese_locale_is_nonblocking_and_reported(self):
+        old = self.legacy()
+        data = self.manifest()
+        del data["manifest"]["locales"]["zh-CN"]
+        notes = []
+        with patch.object(register, "manifest_at", return_value=data):
+            entry = register.build_entry(EXTENSION, "0.2.0", old, SOURCE, metadata_notes=notes)
+        self.assertIn("documentation", entry)
+        self.assertTrue(any("zh-CN" in note for note in notes))
 
 
 class DuplicatePullRequestTest(unittest.TestCase):

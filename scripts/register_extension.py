@@ -240,10 +240,45 @@ def manifest_at(extension, ref, package):
         return None
     if record.get("type") != "file":
         return None
-    manifest = json.loads(base64.b64decode(record["content"]).decode("utf-8"))
-    if not manifest.get("id") or not manifest.get("locales"):
+    try:
+        manifest = json.loads(base64.b64decode(record["content"]).decode("utf-8"))
+    except (KeyError, TypeError, ValueError):
+        print(f"{package}: malformed released documentation manifest; retaining fallback metadata.", file=sys.stderr)
+        return None
+    if not valid_documentation_manifest(manifest):
+        print(f"{package}: invalid released documentation manifest; retaining existing metadata.", file=sys.stderr)
         return None
     return {"path": path, "manifest": manifest}
+
+
+def valid_documentation_manifest(manifest):
+    """Check the public display fields consumed by Registry's catalog builder."""
+    if not isinstance(manifest, dict):
+        return False
+    namespace = manifest.get("id")
+    if not isinstance(namespace, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,127}", namespace):
+        return False
+    locales = manifest.get("locales")
+    if not isinstance(locales, dict) or not locales:
+        return False
+    if any(not isinstance(copy, dict) or any(
+            not isinstance(copy.get(field), str) or not copy[field].strip()
+            for field in ("title", "description")) for copy in locales.values()):
+        return False
+    if "icon" in manifest and (not isinstance(manifest["icon"], str)
+                              or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", manifest["icon"])):
+        return False
+    docs_url = manifest.get("docs_url")
+    if docs_url:
+        if not isinstance(docs_url, str):
+            return False
+        try:
+            url = urllib.parse.urlsplit(docs_url)
+        except ValueError:
+            return False
+        if url.scheme != "https" or not url.hostname or url.username or url.password:
+            return False
+    return True
 
 
 def catalog():
@@ -372,11 +407,56 @@ def duplicate_registration(pulls, extension, filename, version):
     return None, None
 
 
-def build_entry(extension, version, existing, source):
+def refresh_documentation(entry, extension, source, published_entry, notes):
+    """Adopt a released manifest additively; report other changes for review."""
+    # Only inspect real extension records, not partial or unrelated entries.
+    if (entry.get("id") != extension["id"] or entry.get("kind") != "extension"
+            or entry.get("distribution", {}).get("package") != extension["package"]):
+        return
+    documentation = entry.get("documentation", {})
+    if not isinstance(documentation, dict):
+        notes.append("Existing documentation configuration retained; review it manually.")
+        return
+    path = manifest_at(extension, source["commit"], extension["package"])
+    if path is None:
+        notes.append("No valid released documentation manifest; existing display metadata retained.")
+        return
+    if "manifest_path" in documentation:
+        if documentation["manifest_path"] != path["path"]:
+            notes.append("Existing documentation.manifest_path differs from the released conventional path; retained for review.")
+            return
+    else:
+        # Never remove legacy or curated fields, nor replace other documentation fields.
+        entry["documentation"] = {**documentation, "manifest_path": path["path"]}
+        notes.append("Added documentation.manifest_path from the released source; the Registry will derive localized display copy from it.")
+    manifest = path["manifest"]
+    locales = manifest.get("locales", {})
+    if "zh-CN" not in locales:
+        notes.append("Released documentation has no zh-CN locale (non-blocking).")
+    # Pages are a comparison snapshot, not the authority for stored catalog fields.
+    # Never embed untrusted manifest text in the generated review message.
+    previous = published_entry or entry
+    copy = locales.get("en-US") or next(iter(locales.values()), {})
+    display = {
+        "name": copy.get("title"), "summary": copy.get("description"),
+        "locales": locales, "icon": manifest.get("icon"),
+        "namespace": manifest.get("id"),
+        "docs_url": manifest.get("docs_url") or entry.get("repository_url"),
+    }
+    changes = [field for field, value in display.items() if previous.get(field) != value]
+    if changes:
+        notes.append("Released manifest differs from the current catalog snapshot in: " + ", ".join(changes) + ". Display fields are derived at site build; verify the preview.")
+    category = manifest.get("category")
+    if isinstance(category, str) and category in CATEGORIES and category != entry.get("category"):
+        notes.append("Released manifest category differs from the Registry category; existing category retained for maintainer review.")
+
+
+def build_entry(extension, version, existing, source, *, published_entry=None, metadata_notes=None):
     """The catalog record for a release, keeping everything already recorded."""
+    notes = metadata_notes if metadata_notes is not None else []
     if existing:
-        # An existing record keeps the display metadata a maintainer chose.
         entry = existing
+        refresh_documentation(entry, extension, source, published_entry, notes)
     else:
         entry = {
             "id": extension["id"],
@@ -402,9 +482,12 @@ def build_entry(extension, version, existing, source):
             entry["documentation"] = {"manifest_path": path["path"]}
             # The released manifest declares the category the extension belongs to.
             category = path["manifest"].get("category")
-            if category in CATEGORIES:
+            if isinstance(category, str) and category in CATEGORIES:
                 entry["category"] = category
+            if "zh-CN" not in path["manifest"].get("locales", {}):
+                notes.append("Released documentation has no zh-CN locale (non-blocking).")
         else:
+            notes.append("No valid released documentation manifest; generated fallback metadata has no localized copy (non-blocking).")
             release = fetch_json(PYPI_URL.format(package=extension["package"]))["info"]
             entry["name"] = extension["package"].removeprefix(PACKAGE_PREFIX).replace("-", " ").title()
             entry["summary"] = release["summary"]
@@ -486,7 +569,7 @@ def registration_maintainers(extension, entry, *, first_registration=False):
     return logins or provisioned_maintainers(extension)
 
 
-def pull_body(extension, version, filename, existing_file, source, release, maintainers=()):
+def pull_body(extension, version, filename, existing_file, source, release, maintainers=(), *, metadata_notes=()):
     pypi = f"https://pypi.org/project/{extension['package']}/{version}/"
     artifact = f"`{release['wheel']}`"
     if release["sha256"]:
@@ -502,6 +585,7 @@ def pull_body(extension, version, filename, existing_file, source, release, main
             f"Adds `{CATALOG_DIRECTORY}/{filename}` for the published "
             f"{extension['package']} release."
         )
+    metadata_review = ("## Metadata review\n\n" + "\n".join(f"- {note}" for note in metadata_notes) + "\n\n") if metadata_notes else ""
     mentions = " ".join(f"@{login}" for login in valid_maintainer_logins(maintainers))
     notification = (
         f"{mentions} Please review this automated registration, verify the compatibility "
@@ -515,6 +599,7 @@ def pull_body(extension, version, filename, existing_file, source, release, main
         f"- PyPI: [{version}]({pypi}) — {artifact}\n"
         f"- Repository: https://github.com/{extension['id']}\n\n"
         f"{change}\n\n"
+        f"{metadata_review}"
         f"{notification}"
         "The Registry compatibility CI tests the published wheel against the "
         "latest formal DeerFlow release and current main, and records the "
@@ -532,7 +617,7 @@ def pull_body(extension, version, filename, existing_file, source, release, main
     )
 
 
-def open_registration_pull_request(extension, version, entry, filename, existing_sha, source, release):
+def open_registration_pull_request(extension, version, entry, filename, existing_sha, source, release, *, metadata_notes=()):
     """Create the branch, write the record and open the draft pull request."""
     branch = branch_name(extension, version)
     if not branch_exists(branch):
@@ -554,7 +639,8 @@ def open_registration_pull_request(extension, version, entry, filename, existing
     api(f"repos/{REGISTRY}/contents/{CATALOG_DIRECTORY}/{filename}", method="PUT", payload=payload)
     title = pull_title(extension, version, existing_sha)
     body = pull_body(extension, version, filename, existing_sha, source, release,
-                     registration_maintainers(extension, entry, first_registration=not existing_sha))
+                     registration_maintainers(extension, entry, first_registration=not existing_sha),
+                     metadata_notes=metadata_notes)
     pull = json.loads(api(f"repos/{REGISTRY}/pulls", method="POST", payload={
         "title": title,
         "body": body,
@@ -565,7 +651,7 @@ def open_registration_pull_request(extension, version, entry, filename, existing
     return pull["html_url"]
 
 
-def register(extension, version, release, dry_run=False):
+def register(extension, version, release, dry_run=False, *, published_entry=None):
     """Register one published release, unless it is already handled."""
     filename = f"{extension['slug']}.json"
     pulls = open_pull_requests()
@@ -600,14 +686,17 @@ def register(extension, version, release, dry_run=False):
         print(f"{extension['package']} {version} has no published source release; skipping.",
               file=sys.stderr)
         return None
-    entry = build_entry(extension, version, existing, source)
+    metadata_notes = []
+    entry = build_entry(extension, version, existing, source, published_entry=published_entry, metadata_notes=metadata_notes)
     if dry_run:
         print(f"{extension['package']} {version} -> {CATALOG_DIRECTORY}/{filename}")
         print(json.dumps(entry, ensure_ascii=False, indent=2))
+        for note in metadata_notes:
+            print("Metadata review: " + note)
         print("Maintainer mentions: " + (" ".join("@" + login for login in registration_maintainers(extension, entry, first_registration=not sha)) or "(none)"))
         return None
     url = open_registration_pull_request(
-        extension, version, entry, filename, sha, source, release
+        extension, version, entry, filename, sha, source, release, metadata_notes=metadata_notes
     )
     print(f"Opened {url}")
     return url
@@ -635,7 +724,7 @@ def run(args):
         extensions = {args.extension: extensions[args.extension]}
     entries = catalog()
     for slug, extension, version, release in candidates(extensions, entries):
-        register(extension, version, release, dry_run=args.dry_run)
+        register(extension, version, release, dry_run=args.dry_run, published_entry=entries.get(extension["id"]))
 
 
 def main():
