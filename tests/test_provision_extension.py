@@ -72,6 +72,12 @@ class DraftTests(unittest.TestCase):
         self.assertIn("x" * 349 + "…", result)
         self.assertIn("proposal-123456789-demo", result)
 
+    def test_new_repository_required_ci_context(self):
+        for result in (self.preview(), self.preview(prototype="https://github.com/alice/example")):
+            self.assertIn('context        = "extension-required"', result)
+            self.assertIn('integration_id = 15368', result)
+            self.assertNotIn('context        = "compatible-release / integration"', result)
+
     def test_import(self):
         result = self.preview(prototype="https://github.com/alice/example")
         self.assertIn('"repository": "alice/example"', result)
