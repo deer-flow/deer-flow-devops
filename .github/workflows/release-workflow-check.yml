@@ -7,21 +7,10 @@ permissions:
   contents: read
 
 jobs:
-  version-plan:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - run: python3 -m pip install packaging==26.2
-      - run: python3 -B -m unittest discover -s tests -p test_version_workflow.py -v
-      - run: python3 -B -m unittest discover -s tests -p test_release_candidate.py -v
-      - run: python3 -B -m unittest discover -s tests -p test_register_extension.py -v
-      - run: bash -n scripts/seed_extension.sh
-
+  # The sole required-CI caller runs the shared Python suite and shell syntax
+  # checks before invoking this workflow. Keep the real release smoke jobs.
   smoke-version-pr:
     name: Exercise real extension version PR (no publishing)
-    needs: version-plan
     uses: ./.github/workflows/extension-reusable-version-ci.yml
     with:
       host_ref: v2.2.0
@@ -34,7 +23,6 @@ jobs:
 
   smoke-unchanged:
     name: Verify unchanged project.version skips extra tests
-    needs: version-plan
     uses: ./.github/workflows/extension-reusable-version-ci.yml
     with:
       host_ref: v2.2.0
@@ -78,7 +66,6 @@ jobs:
 
   smoke-release-dag:
     name: Release scheduling (no publishing)
-    needs: version-plan
     strategy:
       fail-fast: false
       matrix:

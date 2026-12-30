@@ -1,0 +1,23 @@
+name: DevOps Python checks
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Python tests and Seed manifests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - run: python3 -m pip install python-hcl2==7.3.1 packaging==26.2
+      - run: python3 scripts/check_extensions.py
+      - run: python3 -B -m unittest discover -s tests -v
+      - run: bash -n scripts/seed_extension.sh
