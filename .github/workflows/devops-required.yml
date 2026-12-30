@@ -22,6 +22,7 @@ jobs:
   scope:
     runs-on: ubuntu-latest
     outputs:
+      python: ${{ steps.scope.outputs.python }}
       terraform: ${{ steps.scope.outputs.terraform }}
       release: ${{ steps.scope.outputs.release }}
       scheduler: ${{ steps.scope.outputs.scheduler }}
@@ -41,14 +42,21 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 scripts/devops_ci_scope.py --base "$BASE_SHA" --head "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
-  terraform:
+  python:
     needs: scope
-    if: needs.scope.outputs.terraform == 'true'
+    if: needs.scope.outputs.python == 'true'
+    uses: ./.github/workflows/devops-python-check.yml
+
+  terraform:
+    needs: [scope, python]
+    if: needs.scope.outputs.terraform == 'true' && needs.python.result == 'success'
     uses: ./.github/workflows/terraform-check.yml
+    with:
+      python_checks_already_run: true
 
   release:
-    needs: scope
-    if: needs.scope.outputs.release == 'true'
+    needs: [scope, python]
+    if: needs.scope.outputs.release == 'true' && needs.python.result == 'success'
     uses: ./.github/workflows/release-workflow-check.yml
 
   scheduler:
@@ -57,7 +65,7 @@ jobs:
     uses: ./.github/workflows/scheduler-check.yml
 
   devops-required:
-    needs: [scope, terraform, release, scheduler]
+    needs: [scope, python, terraform, release, scheduler]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
@@ -69,6 +77,8 @@ jobs:
         if: always() && !cancelled()
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
+          PYTHON_EXPECTED: ${{ needs.scope.outputs.python }}
+          PYTHON_RESULT: ${{ needs.python.result }}
           TERRAFORM_EXPECTED: ${{ needs.scope.outputs.terraform }}
           TERRAFORM_RESULT: ${{ needs.terraform.result }}
           RELEASE_EXPECTED: ${{ needs.scope.outputs.release }}
@@ -77,6 +87,9 @@ jobs:
           SCHEDULER_RESULT: ${{ needs.scheduler.result }}
         run: |
           test "$SCOPE_RESULT" = success
+          if [[ "$TERRAFORM_EXPECTED" == true || "$RELEASE_EXPECTED" == true ]]; then
+            test "$PYTHON_EXPECTED" = true
+          fi
           check() {
             case "$2:$3" in
               true:success|false:skipped) ;;
@@ -85,6 +98,7 @@ jobs:
                 return 1 ;;
             esac
           }
+          check python "$PYTHON_EXPECTED" "$PYTHON_RESULT"
           check terraform "$TERRAFORM_EXPECTED" "$TERRAFORM_RESULT"
           check release "$RELEASE_EXPECTED" "$RELEASE_RESULT"
           check scheduler "$SCHEDULER_EXPECTED" "$SCHEDULER_RESULT"

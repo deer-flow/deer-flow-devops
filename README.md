@@ -417,12 +417,15 @@ notices before adding bundled dependencies.
 
 ## Check a provisioning PR
 
-The Terraform checks workflow runs on relevant pull requests to main and
-supports manual runs. It checks formatting, initializes providers with the
-backend disabled, validates Terraform and exercises the generator in a
-temporary runner checkout. A separate job runs the Seed resolver on all
-manifests and checks each destination against its matching Terraform file, including
-its code owner entries.
+The required CI workflow selects validation lanes using the changed paths.
+Provisioning and release changes run the full shared Python test suite, Seed
+manifest and shell syntax checks exactly once before the selected Terraform or
+release lane. Terraform checks formatting, initializes providers with the backend
+disabled, validates Terraform and exercises the generator in a temporary runner
+checkout. Manual Terraform checks also run the shared Python suite. Scheduler-only
+changes run the Node tests; root README and docs-only Markdown changes skip the
+heavy lanes. Shared, new or unknown routing and test files select every lane.
+The required terminal check rejects a failed or unexpectedly skipped lane.
 Terraform-only repositories can omit the Seed manifest.
 
 From the repository root, use a Python virtual environment and run:
