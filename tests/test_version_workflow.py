@@ -309,24 +309,23 @@ class VersionWorkflowTest(unittest.TestCase):
                                 f'repos/{repo}/git/tags/{tag_sha}': {'object': {'type': 'tag', 'sha': tag_sha}}})
 
 
-    def test_all_seed_manifests_render_shared_policy_with_pinned_workflows(self):
+    def test_all_seed_manifests_render_shared_policy_with_channel_workflows(self):
         from scripts.host_policy import read_policy
         script = (ROOT / 'scripts/seed_extension.sh').read_text()
-        self.assertIn('s/PINNED_DEVOPS_COMMIT/$devops_commit/g', script)
-        commit = 'a' * 40
+        self.assertIn('template/extension-$workflow-channel-v1.yml', script)
+        self.assertNotIn('PINNED_DEVOPS_COMMIT', script)
         with tempfile.TemporaryDirectory() as tmp:
             policy_path = Path(tmp) / 'compatibility.toml'
             for manifest in sorted((ROOT / 'extensions').glob('*.json')):
                 with self.subTest(manifest=manifest.name):
                     host_ref = json.loads(manifest.read_text())['host_ref']
-                    policy_path.write_text((ROOT / 'template/extension-host-policy.toml').read_text().replace('v2.2.0',host_ref))
+                    policy_path.write_text((ROOT / 'template/extension-host-policy.toml').read_text().replace('v2.2.0', host_ref))
                     self.assertEqual(read_policy(policy_path).host_ref, host_ref)
-                    for filename in ('extension-ci.yml','extension-release.yml'):
-                        rendered = (ROOT / 'template' / filename).read_text().replace('PINNED_DEVOPS_COMMIT',commit)
-                        self.assertNotIn('PINNED_DEVOPS_COMMIT',rendered)
-                        self.assertIn('.github/deerflow-compatibility.toml',rendered)
-                        self.assertNotIn('host_ref: v2.2.0',rendered)
-                        self.assertIn(f'extension-reusable-version-ci.yml@{commit}',rendered)
+        for kind in ('ci', 'release'):
+            rendered = (ROOT / 'template' / f'extension-{kind}-channel-v1.yml').read_text()
+            self.assertNotIn('PINNED_DEVOPS_COMMIT', rendered)
+            self.assertNotIn('host_ref: v2.2.0', rendered)
+            self.assertIn(f'extension-channel-{kind}-v1.yml@ci-v1', rendered)
 
     def test_version_matrix_builds_once_and_skips_unchanged_version(self):
         workflow = (ROOT / '.github/workflows/extension-reusable-version-ci.yml').read_text()
@@ -554,3 +553,170 @@ class CustomReleaseCheckTest(unittest.TestCase):
                     for i in range(n): (dist/(str(i)+'.whl')).write_bytes(b'wheel')
                     result=subprocess.run(['bash','-e','-c',guard],cwd=root,capture_output=True,text=True)
                     self.assertEqual(result.returncode,0 if n==1 else 1,result.stdout+result.stderr)
+
+
+class SeedChannelTest(unittest.TestCase):
+    @staticmethod
+    def git(repo, *args, env=None):
+        return subprocess.check_output(['git', '-C', str(repo), *args], env=env, text=True).strip()
+
+    def run_seed(self, mode, collision=None, invalid_host=False):
+        """Run the actual shell Seed with local git only and an offline gh stub."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            target, source, base = (tmp / name for name in ('target.git', 'source', 'base'))
+            bindir = tmp / 'bin'
+            bindir.mkdir()
+            env = {**os.environ, 'PATH': str(bindir) + os.pathsep + os.environ['PATH'],
+                   'GIT_ALLOW_PROTOCOL': 'file', 'GIT_CONFIG_NOSYSTEM': '1',
+                   'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_TERMINAL_PROMPT': '0',
+                   'GIT_AUTHOR_NAME': 'Seed test', 'GIT_AUTHOR_EMAIL': 'seed@example.invalid',
+                   'GIT_COMMITTER_NAME': 'Seed test', 'GIT_COMMITTER_EMAIL': 'seed@example.invalid',
+                   'SEED_TEST_TARGET': str(target), 'SEED_TEST_PR': str(tmp / 'pr.json'),
+                   'REPOSITORY': 'deerflow-extension-notebook-preview', 'EXTENSION_ID': 'notebook-preview',
+                   'EXTENSION_TEMPLATE': 'python' if mode == 'starter' else '',
+                   'EXTENSION_LICENSE': '', 'LEGACY_TEST_PATH': '', 'LEGACY_TEST_SOURCE': '',
+                   'SOURCE_PATH': 'extension' if mode == 'subpath' else '.',
+                   'CODEOWNERS': '@example-owner',
+                   'HOST_REF': 'invalid' if invalid_host else ('a' * 40 if mode != 'root' else 'v2.2.0')}
+            env.pop('GH_TOKEN', None)
+            env.pop('GITHUB_TOKEN', None)
+            gh = bindir / 'gh'
+            gh.write_text(textwrap.dedent('''\
+                #!/usr/bin/env python3
+                import json, os, pathlib, subprocess, sys
+                args = sys.argv[1:]
+                if args == ['auth', 'setup-git']:
+                    pass
+                elif args[:3] == ['repo', 'clone', 'deer-flow/deerflow-extension-notebook-preview'] and args[4:] == ['--', '--quiet']:
+                    subprocess.run(['git', 'clone', '--quiet', os.environ['SEED_TEST_TARGET'], args[3]], check=True)
+                elif args[:2] == ['pr', 'create'] and '--draft' in args:
+                    pathlib.Path(os.environ['SEED_TEST_PR']).write_text(json.dumps(args))
+                else:
+                    raise SystemExit('Unexpected gh command: ' + repr(args))
+                '''))
+            gh.chmod(0o755)
+            for repo, flags in ((target, ('--bare',)), (source, ()), (base, ())):
+                repo.mkdir()
+                self.git(repo, 'init', '-q', '--initial-branch=main', *flags, env=env)
+            (base / 'README.md').write_text('initial README')
+            self.git(base, 'add', 'README.md', env=env)
+            self.git(base, 'commit', '-qm', 'initial', env=env)
+            self.git(base, 'push', str(target), 'main', env=env)
+            src = source / 'extension' if mode == 'subpath' else source
+            src.mkdir(exist_ok=True)
+            (src / 'pyproject.toml').write_text('[project]\nname="deerflow-extension-notebook-preview"\nversion="0.1.0"\n')
+            (src / 'source-marker.txt').write_text('source bytes')
+            if collision:
+                kind, path = collision
+                dest = src / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if kind == 'symlink':
+                    dest.symlink_to('missing-target')
+                else:
+                    dest.write_text('source-owned content')
+            self.git(source, 'add', '.', env=env)
+            self.git(source, 'commit', '-qm', 'source', env=env)
+            result = subprocess.run(['bash', str(ROOT / 'scripts/seed_extension.sh'), str(source)],
+                                    cwd=tmp, env=env, text=True, capture_output=True, timeout=60)
+            heads = self.git(target, 'for-each-ref', '--format=%(refname)', 'refs/heads', env=env).splitlines()
+            self.assertEqual(self.git(target, 'ls-tree', '--name-only', 'main', env=env), 'README.md')
+            if collision or invalid_host:
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(heads, ['refs/heads/main'])
+                self.assertFalse((tmp / 'pr.json').exists())
+                if collision:
+                    self.assertIn('Source already provides', result.stdout + result.stderr)
+                return
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(heads, ['refs/heads/bootstrap/import-source', 'refs/heads/main'])
+            pr = json.loads((tmp / 'pr.json').read_text())
+            self.assertIn('--draft', pr)
+            self.assertEqual(pr[pr.index('--base') + 1], 'main')
+            branch = 'bootstrap/import-source'
+            for kind in ('ci', 'release'):
+                actual = subprocess.check_output(['git', '-C', str(target), 'show', f'{branch}:.github/workflows/{kind}.yml'], env=env)
+                self.assertEqual(actual, (ROOT / 'template' / f'extension-{kind}-channel-v1.yml').read_bytes())
+            actual = self.git(target, 'show', f'{branch}:.github/deerflow-compatibility.toml', env=env)
+            import tomllib
+            self.assertEqual(tomllib.loads(actual)['host_ref'], env['HOST_REF'])
+            self.assertEqual(tomllib.loads(actual)['required_stable_refs'], [])
+            self.assertEqual(self.git(target, 'show', f'{branch}:.github/CODEOWNERS', env=env), '* @example-owner')
+            if mode == 'starter':
+                self.assertIn('test_registration.py', self.git(target, 'ls-tree', '-r', '--name-only', branch, env=env))
+            else:
+                self.assertEqual(self.git(target, 'show', f'{branch}:source-marker.txt', env=env), 'source bytes')
+            # A repeat invocation must not overwrite an existing import branch or open another PR.
+            (tmp / 'pr.json').unlink()
+            again = subprocess.run(['bash', str(ROOT / 'scripts/seed_extension.sh'), str(source)],
+                                   cwd=tmp, env=env, text=True, capture_output=True, timeout=60)
+            self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+            self.assertIn('already exists', again.stdout)
+            self.assertFalse((tmp / 'pr.json').exists())
+
+    def test_starter_seed_with_selected_development_host(self):
+        self.run_seed('starter')
+
+    def test_source_seed_root_and_subpath(self):
+        for mode in ('root', 'subpath'):
+            with self.subTest(mode=mode):
+                self.run_seed(mode)
+
+    def test_source_collision_never_pushes_or_creates_pr(self):
+        for path in ('.github/workflows/ci.yml', '.github/workflows/release.yml',
+                     '.github/deerflow-compatibility.toml', '.github/CODEOWNERS'):
+            with self.subTest(path=path):
+                self.run_seed('root', ('file', path))
+        for path in ('.github', '.github/workflows', '.github/workflows/release.yml'):
+            with self.subTest(path=path):
+                self.run_seed('root', ('symlink', path))
+
+    def test_invalid_host_never_pushes_or_creates_pr(self):
+        self.run_seed('root', invalid_host=True)
+
+    def test_required_bridge_matches_provisioned_rule_and_fails_closed(self):
+        ci = (ROOT / 'template/extension-ci-channel-v1.yml').read_text()
+        gate = ci.split('  compatible-release-gate:\n', 1)[1]
+        self.assertIn('name: compatible-release / integration', gate)
+        self.assertIn('context        = "compatible-release / integration"', (ROOT / 'template/extension.tf.tmpl').read_text())
+        self.assertIn('needs: shared-ci', gate)
+        self.assertIn('always()', gate)
+        self.assertIn("github.event_name == 'pull_request'", gate)
+        self.assertIn('permissions: {}', gate)
+        self.assertIn('SHARED_CI_RESULT: ${{ needs.shared-ci.result }}', gate)
+        run = gate.split('        run: ', 1)[1].strip()
+        for result in ('success', 'failure', 'skipped', 'cancelled', ''):
+            with self.subTest(result=result):
+                proc = subprocess.run(['bash', '-e', '-c', run], env={**os.environ, 'SHARED_CI_RESULT': result})
+                self.assertEqual(proc.returncode == 0, result == 'success')
+
+    def test_preflight_before_app_credentials_and_fail_closed(self):
+        from scripts.verify_ci_channel import CENTER, WORKFLOWS, verify_channel
+        workflow = (ROOT / '.github/workflows/seed-report-sections.yml').read_text()
+        preflight = workflow.index('python3 scripts/verify_ci_channel.py')
+        self.assertLess(preflight, workflow.index('actions/create-github-app-token'))
+        self.assertLess(preflight, workflow.index('- name: Grant the provisioning App access'))
+        self.assertIn('GH_TOKEN: ${{ github.token }}', workflow[:preflight])
+        channel, main = 'a' * 40, 'b' * 40
+        responses = {f'{CENTER}/branches/ci-v1': {'name': 'ci-v1', 'protected': True, 'commit': {'sha': channel}},
+                     f'{CENTER}/branches/main': {'name': 'main', 'protected': True, 'commit': {'sha': main}},
+                     f'{CENTER}/git/matching-refs/tags/ci-v1': [],
+                     f'{CENTER}/compare/{channel}...{main}': {'status': 'ahead', 'merge_base_commit': {'sha': channel}}}
+        for filename in WORKFLOWS:
+            path = f'.github/workflows/{filename}'
+            responses[f'{CENTER}/contents/{path}?ref={channel}'] = {'type': 'file', 'path': path}
+        self.assertEqual(verify_channel(fetch=responses.__getitem__), channel)
+        good = {**responses, f'{CENTER}/branches/main': {'name': 'main', 'protected': True, 'commit': {'sha': channel}},
+                f'{CENTER}/git/matching-refs/tags/ci-v1': [{'ref': 'refs/tags/ci-v1-test'}]}
+        self.assertEqual(verify_channel(fetch=good.__getitem__), channel)
+        for bad in (
+            {f'{CENTER}/branches/ci-v1': {'name': 'ci-v1', 'protected': False, 'commit': {'sha': channel}}},
+            {f'{CENTER}/branches/main': {'name': 'main', 'protected': False, 'commit': {'sha': main}}},
+            {f'{CENTER}/git/matching-refs/tags/ci-v1': [{'ref': 'refs/tags/ci-v1'}]},
+            {f'{CENTER}/compare/{channel}...{main}': {'status': 'diverged', 'merge_base_commit': {'sha': channel}}},
+            {f'{CENTER}/contents/.github/workflows/{WORKFLOWS[0]}?ref={channel}': {'type': 'dir', 'path': '.github/workflows'}},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                verify_channel(fetch={**responses, **bad}.__getitem__)
+        with self.assertRaises(subprocess.CalledProcessError):
+            verify_channel(fetch=Mock(side_effect=subprocess.CalledProcessError(1, 'gh api')))

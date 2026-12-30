@@ -38,8 +38,11 @@ referenced workflow; always use a whole-run retry when regenerating artifacts.
 
 ## Activation and promotion (maintainer controlled)
 
-This PR does not create or change the production `ci-v1` branch, rules,
-permissions, Seed defaults, or any existing extension caller. The short branch name is used because an actual Actions pilot rejected the
+The production `ci-v1` branch and its rules are maintained separately from this
+code. The new-Seed default belongs in a separately reviewed change, after a
+successful real release canary; it must not rewrite existing callers or alter
+rules. Seed validates the protected branch, main ancestry, no same-name tag,
+and both workflow files before provisioning. The short branch name is used because an actual Actions pilot rejected the
 full refs/heads selector at workflow scheduling; verify the resolved ref and
 prevent a same-name tag. Activate only
 after review, no-publish real Actions results, and explicit maintainer approval.
@@ -73,7 +76,11 @@ after review, no-publish real Actions results, and explicit maintainer approval.
    and repository status-check configuration. Protect the extension's release
    tags against updates/deletion as well; the runtime check catches observed
    tag moves but is not a substitute for preventing a concurrent rewrite. The job paths gain the
-   `shared-ci /` prefix; inventory required checks before activation.
+   `shared-ci /` prefix. The new-Seed caller includes the original required
+   `compatible-release / integration` check name as a success-only bridge from
+   the whole `shared-ci` job; it does not change repository rulesets. Inventory
+   any additional consumer-specific required checks before migrating an
+   existing caller.
 4. Run a real version candidate and a no-publish tag-path rehearsal; check
    actual shared revision, required/advisory compatibility, exact assets,
    intentional skipped fallback, and failure/cancellation blocks. Then the

@@ -209,12 +209,17 @@ source and the trusted publisher configuration. Registry independently
 verifies the actual PyPI wheel and retains human admission review. No registry
 admission checks are removed by this change.
 
-#### Opt-in centralized CI channel v1 (pilot, not yet activated)
+#### Centralized CI channel v1 for new extension repositories
 
 The [channel v1 design and promotion checklist](docs/ci-channel-v1.md) provides
 a single protected, review-controlled reference instead of refreshing every
-extension repository for ordinary shared CI changes. The current SHA-pinned
-templates and Seed behavior remain supported until a pilot is approved.
+extension repository for ordinary shared CI changes. New Seed imports use
+both channel v1 caller templates, check the protected channel before obtaining
+the provisioning token, and retain the existing required check name
+`compatible-release / integration` through a fail-closed job. The local host
+policy remains authoritative. Existing SHA-pinned callers and templates remain
+supported until individually reviewed migrations; Seed does not edit existing
+workflows. Enable this change only after accepting the real release canary.
 
 #### One reviewed host declaration
 

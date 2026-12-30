@@ -3,7 +3,6 @@ set -euo pipefail
 
 source_checkout="${1:?Source checkout required}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-devops_commit="$(git -C "$script_dir/.." rev-parse HEAD)"
 target_repo="deer-flow/${REPOSITORY:?Repository required}"
 branch="bootstrap/import-source"
 scratch="$(mktemp -d)"
@@ -60,9 +59,16 @@ suite.write_text(source.replace(original, 'Path(__file__).resolve().parents[1]')
 PY
 fi
 
+# Never follow imported symlinks into paths that the Seed owns.
+for directory in .github .github/workflows; do
+    if [[ -L "$directory" ]]; then
+        echo "Source already provides symlink $directory; review before importing."
+        exit 1
+    fi
+done
 mkdir -p .github/workflows
 policy=".github/deerflow-compatibility.toml"
-if [[ -e "$policy" ]]; then
+if [[ -e "$policy" || -L "$policy" ]]; then
     echo "Source already provides $policy; review the host declaration before importing."
     exit 1
 fi
@@ -71,15 +77,14 @@ sed -e "s#host_ref = \"v2.2.0\"#host_ref = \"$HOST_REF\"#g" \
 python3 "$script_dir/host_policy.py" "$policy"
 for workflow in ci release; do
     destination=".github/workflows/$workflow.yml"
-    if [[ -e "$destination" ]]; then
+    if [[ -e "$destination" || -L "$destination" ]]; then
         echo "Source already provides $destination"
         exit 1
     fi
-    sed -e "s/PINNED_DEVOPS_COMMIT/$devops_commit/g" \
-        "$script_dir/../template/extension-$workflow.yml" > "$destination"
+    cp "$script_dir/../template/extension-$workflow-channel-v1.yml" "$destination"
 done
 
-if [[ -e .github/CODEOWNERS ]]; then
+if [[ -e .github/CODEOWNERS || -L .github/CODEOWNERS ]]; then
     echo "Source already provides .github/CODEOWNERS"
     exit 1
 fi
