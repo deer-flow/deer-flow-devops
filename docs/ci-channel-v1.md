@@ -13,8 +13,10 @@ Consumers migrate once to the two opt-in channel templates:
   validation and candidate reuse/fallback. PyPI OIDC, GitHub Release contents
   write and the terminal publication gate remain in the reviewed caller
   workflow. A separate caller-local read-only verification queries GitHub's
-  actual run-attempt workflow metadata, rejects tag shadowing, wrong SHA and
-  stale artifact names before enabling publication. No secrets are inherited.
+  actual run-attempt workflow metadata and checks the source repo/tag SHA,
+  protected main and ci-v1 branch indicators, live release tag commit (including
+  annotated tags), absence of any same-name tag,
+  ancestry, and exact artifact attempt before enabling publication. No secrets are inherited.
   The shared workflow never publishes.
 
 Nested workflow calls use relative paths, so every job in one top-level
@@ -42,17 +44,32 @@ full refs/heads selector at workflow scheduling; verify the resolved ref and
 prevent a same-name tag. Activate only
 after review, no-publish real Actions results, and explicit maintainer approval.
 
-1. Protect the new `ci-v1` branch and prevent a same-name tag from shadowing it:
-   disallow deletion/force push; restrict updates to designated maintainers or
-   a dedicated promotion identity. Ensure untrusted PRs cannot modify the
-   channel directly. Review the repository rules/branch protection before
-   enrolling a consumer.
+1. Configure three active repository rulesets before enrolling a consumer:
+   - **main**: reviewed PRs only (at least one independent approval, stale
+     approvals dismissed on new pushes, resolved conversations), no deletes
+     or force pushes, and a reliable required CI gate. Existing workflows
+     have path filters: use an always-triggered aggregate required gate with
+     validated scope/required checks, not unconditional per-job requirements
+     for workflows that might not run. Restrict or document emergency bypass.
+   - **ci-v1**: restrict branch creation and updates to approved promotion
+     maintainers or a dedicated identity; prohibit deletes and force pushes
+     in an independent no-bypass ruleset. Do not require a second PR merge to
+     ci-v1, because promotion must preserve the tested main commit SHA.
+   - **tag ci-v1**: prohibit creation of the exact same-name tag; protect
+     against changes/deletion if it ever exists. GitHub tag-name precedence
+     would otherwise undermine channel resolution.
+   Runtime verification additionally rejects unprotected main/ci-v1,
+   divergent tips and any same-name tag, but the boolean branch protection
+   indicator does not prove all rules exist; inspect the actual rules before
+   activation.
 2. Promote only a reviewed, tested commit reachable from DevOps main. Verify
    the SHA and current branch tip, and use a normal fast-forward update; never
    point at moving main implicitly, a fork, or an unreviewed PR head.
 3. Pilot one existing extension with both templates, preserving its host
    declarations, release hooks, advisory settings, schedule, PyPI environment
-   and repository status-check configuration. The job paths gain the
+   and repository status-check configuration. Protect the extension's release
+   tags against updates/deletion as well; the runtime check catches observed
+   tag moves but is not a substitute for preventing a concurrent rewrite. The job paths gain the
    `shared-ci /` prefix; inventory required checks before activation.
 4. Run a real version candidate and a no-publish tag-path rehearsal; check
    actual shared revision, required/advisory compatibility, exact assets,
@@ -63,7 +80,15 @@ after review, no-publish real Actions results, and explicit maintainer approval.
    Promotion does not automatically rerun every consumer; selectively rerun
    critical pilots as needed. Roll back by reviewing a normal revert on main
    and fast-forwarding the channel to that revert commit. Do not move tags or
-   force-push backwards.
+   force-push backwards. Runs already started use their reviewed snapshot;
+   promotion does not revoke them. In an emergency cancel affected in-flight
+   release jobs and block publication through the release environment until
+   reviewed remediation is active.
+   If a release is cancelled or fails after PyPI upload, first check actual
+   PyPI version/artifact hashes; do not rerun blindly. Recover only a missing
+   GitHub Release from the verified original attempt if PyPI already has the
+   exact assets. If nothing reached PyPI, retry the whole workflow rather
+   than mixing partial reruns or attempt-specific artifacts.
 6. A breaking caller contract or new publishing authority requires a separate
    major channel and explicit migration review. Keep the existing migration
    utility for one-time adoption or major changes rather than mass updates.

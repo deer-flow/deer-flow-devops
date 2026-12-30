@@ -226,6 +226,53 @@ class ReleaseCandidateTest(unittest.TestCase):
             self.assertEqual((out/WHEEL).read_bytes(),PAYLOAD)
             self.assertEqual((out/SDIST).read_bytes(),SOURCE)
 
+    def test_channel_prepare_rechecks_resolved_attempt_before_loading_candidate(self):
+        ev, run, jobs = self.channel_fixture()
+        run["created_at"] = "2026-12-30T03:00:00Z"
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp); extension = root / "extension"; extension.mkdir()
+            (extension / "pyproject.toml").write_text('[project]\nname="deerflow-extension-demo"\nversion="0.1.0"\n')
+            args = SimpleNamespace(extension=extension, tools=root, devops_ref=PIN,
+                output=root / "dist", host_ref="v2.2.0", required_stable_refs="", release_check="false", channel_v1=True)
+            stale = copy.deepcopy(run)
+            stale["referenced_workflows"][0]["sha"] = "f" * 40
+            def github(path, **kw):
+                if "workflows/ci.yml/runs?" in path:
+                    return {"workflow_runs": [run] if "event=push" in path else []}
+                if path.endswith(f"actions/runs/{RUN_ID}/attempts/2"):
+                    return stale
+                raise AssertionError("Unexpected API call: " + path)
+            with patch.dict(os.environ, {"GITHUB_REPOSITORY": REPO}), \
+                 patch.object(gate, "git", side_effect=[TREE, PIN]), \
+                 patch.object(gate, "github", side_effect=github), \
+                 patch.object(gate, "artifact") as artifact:
+                with self.assertRaises(gate.NoCandidate):
+                    gate.prepare(args)
+                artifact.assert_not_called()
+            self.assertFalse(args.output.exists())
+            stale = run
+            def github_ok(path, **kw):
+                if "/git/commits/" in path:
+                    return {"tree": {"sha": TREE}}
+                return github(path)
+            def load_artifact(repository, rid, name, expected_file, limit):
+                if name.startswith("candidate-release-evidence"):
+                    return json.dumps(ev).encode()
+                if name.startswith("version-candidate-wheel"):
+                    return PAYLOAD
+                if name.startswith("version-candidate-sdist"):
+                    return SOURCE
+                raise AssertionError(name)
+            with patch.dict(os.environ, {"GITHUB_REPOSITORY": REPO}), \
+                 patch.object(gate, "git", side_effect=[TREE, PIN]), \
+                 patch.object(gate, "github", side_effect=github_ok), \
+                 patch.object(gate, "artifact", side_effect=load_artifact), \
+                 patch.object(gate, "resolve", return_value=HOST), \
+                 patch.object(gate, "pages", return_value=jobs):
+                gate.prepare(args)
+            self.assertEqual((args.output / WHEEL).read_bytes(), PAYLOAD)
+            self.assertEqual((args.output / SDIST).read_bytes(), SOURCE)
+
     def test_prepare_no_candidate_is_distinct_from_api_failure(self):
         with TemporaryDirectory() as tmp:
             root=Path(tmp); ext=root/"extension";ext.mkdir()

@@ -345,6 +345,22 @@ def prepare(args):
             continue
         rid, attempt = run["id"], run["run_attempt"]
         try:
+            if getattr(args, "channel_v1", False):
+                # A listing is a discovery hint, not the final attempt proof.
+                # Query the exact attempt before downloading any artifacts.
+                exact = github(f"repos/{repo}/actions/runs/{rid}/attempts/{attempt}")
+                require(exact.get("id") == rid and exact.get("run_attempt") == attempt
+                        and exact.get("head_sha") == run.get("head_sha")
+                        and exact.get("head_branch") == "main"
+                        and exact.get("event") == run.get("event")
+                        and exact.get("status") == "completed"
+                        and exact.get("conclusion") == "success"
+                        and exact.get("path", "").split("@", 1)[0] == ".github/workflows/ci.yml"
+                        and (exact.get("repository") or {}).get("full_name") == repo
+                        and (exact.get("head_repository") or {}).get("full_name") == repo
+                        and trusted_candidate_workflows(exact, args.devops_ref, channel_v1=True),
+                        "candidate attempt metadata differs from trusted channel")
+                run = exact
             ev = json.loads(artifact(repo, rid, f"candidate-release-evidence-{attempt}", "release-candidate.json", MAX_JSON))
             if ev.get("source_tree") != tree or ev.get("version") != version:
                 continue

@@ -9,6 +9,9 @@ on:
       devops_ref:
         description: Exact DevOps revision used for release validation
         value: ${{ jobs.prepare.outputs.devops_ref }}
+      source_sha:
+        description: Exact reviewed tagged source commit
+        value: ${{ jobs.prepare.outputs.tag_sha }}
 
 permissions:
   contents: read
