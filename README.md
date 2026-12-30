@@ -215,8 +215,12 @@ The [channel v1 design and promotion checklist](docs/ci-channel-v1.md) provides
 a single protected, review-controlled reference instead of refreshing every
 extension repository for ordinary shared CI changes. New Seed imports use
 both channel v1 caller templates, check the protected channel before obtaining
-the provisioning token, and retain the existing required check name
-`compatible-release / integration` through a fail-closed job. The local host
+the provisioning token, and use `extension-required` as the stable required
+status for new repository rulesets. Seed reads the target's actual effective main-branch rules: if a
+repository was provisioned earlier with `compatible-release / integration`,
+it renders the same fail-closed job using that legacy name. Unexpected,
+missing or conflicting required checks stop the import for manual review.
+Existing rulesets are not changed. The local host
 policy remains authoritative. Existing SHA-pinned callers and templates remain
 supported until individually reviewed migrations; Seed does not edit existing
 workflows. Enable this change only after accepting the real release canary.

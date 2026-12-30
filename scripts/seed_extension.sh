@@ -25,6 +25,9 @@ else
     fi
 fi
 
+# Terraform may have provisioned this repository before the Seed deployment.
+# Honor the live rule, not the current generator template's assumption.
+required_gate="$(python3 "$script_dir/select_seed_gate.py" "$target_repo")"
 git switch -c "$branch"
 git config user.name 'DeerFlow Extension Provisioner'
 git config user.email 'extension-provisioner@users.noreply.github.com'
@@ -82,6 +85,16 @@ for workflow in ci release; do
         exit 1
     fi
     cp "$script_dir/../template/extension-$workflow-channel-v1.yml" "$destination"
+    if [[ "$workflow" == ci ]]; then
+        # For previously provisioned repos, keep exactly the old check name
+        # without changing their active rules or introducing a duplicate job.
+        if [[ "$required_gate" == 'compatible-release / integration' ]]; then
+            sed 's#^    name: extension-required$#    name: compatible-release / integration#' \
+                "$destination" > "$scratch/legacy-ci.yml"
+            mv "$scratch/legacy-ci.yml" "$destination"
+        fi
+        grep -Fxq "    name: $required_gate" "$destination"
+    fi
 done
 
 if [[ -e .github/CODEOWNERS || -L .github/CODEOWNERS ]]; then
@@ -96,6 +109,11 @@ else
     title="Import extension source"
 fi
 git commit -m "$title"
+# Fail closed if a rule was changed while the source and caller were rendered.
+if [[ "$(python3 "$script_dir/select_seed_gate.py" "$target_repo")" != "$required_gate" ]]; then
+    echo "Required CI check changed during Seed; review the target rules and retry." >&2
+    exit 1
+fi
 git push -u origin "$branch"
 gh pr create --draft --repo "$target_repo" --base main --head "$branch" \
     --title "$title" --body 'Review the extension source, integration checks, license, code owners and release configuration.'

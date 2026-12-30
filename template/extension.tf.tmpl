@@ -48,7 +48,7 @@ ${collaborators}resource "github_repository_ruleset" "${key}_main" {
 
     required_status_checks {
       required_check {
-        context        = "compatible-release / integration"
+        context        = "extension-required"
         integration_id = 15368
       }
     }

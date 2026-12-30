@@ -25,10 +25,10 @@ jobs:
       verify_release_candidate: ${{ github.event_name == 'workflow_dispatch' && inputs.verify_release_candidate }}
       current_main_on_pr: false
 
-  # Keep the required check identity used by provisioned extension rulesets.
+  # Stable required check identity for newly provisioned extension rulesets.
   # A skipped, failed or cancelled shared workflow must not satisfy the gate.
-  compatible-release-gate:
-    name: compatible-release / integration
+  extension-required:
+    name: extension-required
     needs: shared-ci
     if: ${{ always() && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-latest

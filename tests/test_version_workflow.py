@@ -560,19 +560,31 @@ class SeedChannelTest(unittest.TestCase):
     def git(repo, *args, env=None):
         return subprocess.check_output(['git', '-C', str(repo), *args], env=env, text=True).strip()
 
-    def run_seed(self, mode, collision=None, invalid_host=False):
+    @staticmethod
+    def required_rules(*contexts):
+        return [{'type': 'pull_request'}, {'type': 'required_status_checks',
+                 'parameters': {'required_status_checks': [
+                     {'context': context, 'integration_id': app} for context, app in contexts]}}]
+
+    def run_seed(self, mode, collision=None, invalid_host=False, rules=None,
+                 expected_gate='extension-required', second_rules=None):
         """Run the actual shell Seed with local git only and an offline gh stub."""
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
             target, source, base = (tmp / name for name in ('target.git', 'source', 'base'))
             bindir = tmp / 'bin'
             bindir.mkdir()
+            if rules is None:
+                rules = self.required_rules(('extension-required', 15368))
             env = {**os.environ, 'PATH': str(bindir) + os.pathsep + os.environ['PATH'],
                    'GIT_ALLOW_PROTOCOL': 'file', 'GIT_CONFIG_NOSYSTEM': '1',
                    'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_TERMINAL_PROMPT': '0',
                    'GIT_AUTHOR_NAME': 'Seed test', 'GIT_AUTHOR_EMAIL': 'seed@example.invalid',
                    'GIT_COMMITTER_NAME': 'Seed test', 'GIT_COMMITTER_EMAIL': 'seed@example.invalid',
                    'SEED_TEST_TARGET': str(target), 'SEED_TEST_PR': str(tmp / 'pr.json'),
+                   'SEED_TEST_RULES': json.dumps([rules]),
+                   'SEED_TEST_RULES_SECOND': json.dumps([second_rules if second_rules is not None else rules]),
+                   'SEED_TEST_GATE_COUNTER': str(tmp / 'rules-count'),
                    'REPOSITORY': 'deerflow-extension-notebook-preview', 'EXTENSION_ID': 'notebook-preview',
                    'EXTENSION_TEMPLATE': 'python' if mode == 'starter' else '',
                    'EXTENSION_LICENSE': '', 'LEGACY_TEST_PATH': '', 'LEGACY_TEST_SOURCE': '',
@@ -590,6 +602,11 @@ class SeedChannelTest(unittest.TestCase):
                     pass
                 elif args[:3] == ['repo', 'clone', 'deer-flow/deerflow-extension-notebook-preview'] and args[4:] == ['--', '--quiet']:
                     subprocess.run(['git', 'clone', '--quiet', os.environ['SEED_TEST_TARGET'], args[3]], check=True)
+                elif args == ['api', '--paginate', '--slurp', 'repos/deer-flow/deerflow-extension-notebook-preview/rules/branches/main']:
+                    counter = pathlib.Path(os.environ['SEED_TEST_GATE_COUNTER'])
+                    count = int(counter.read_text()) if counter.exists() else 0
+                    print(os.environ['SEED_TEST_RULES' if count == 0 else 'SEED_TEST_RULES_SECOND'])
+                    counter.write_text(str(count + 1))
                 elif args[:2] == ['pr', 'create'] and '--draft' in args:
                     pathlib.Path(os.environ['SEED_TEST_PR']).write_text(json.dumps(args))
                 else:
@@ -621,12 +638,16 @@ class SeedChannelTest(unittest.TestCase):
                                     cwd=tmp, env=env, text=True, capture_output=True, timeout=60)
             heads = self.git(target, 'for-each-ref', '--format=%(refname)', 'refs/heads', env=env).splitlines()
             self.assertEqual(self.git(target, 'ls-tree', '--name-only', 'main', env=env), 'README.md')
-            if collision or invalid_host:
+            if collision or invalid_host or expected_gate is None or second_rules is not None:
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(heads, ['refs/heads/main'])
                 self.assertFalse((tmp / 'pr.json').exists())
                 if collision:
                     self.assertIn('Source already provides', result.stdout + result.stderr)
+                if expected_gate is None:
+                    self.assertIn('Cannot determine target required CI check', result.stdout + result.stderr)
+                if second_rules is not None:
+                    self.assertIn('Required CI check changed during Seed', result.stdout + result.stderr)
                 return
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(heads, ['refs/heads/bootstrap/import-source', 'refs/heads/main'])
@@ -636,7 +657,10 @@ class SeedChannelTest(unittest.TestCase):
             branch = 'bootstrap/import-source'
             for kind in ('ci', 'release'):
                 actual = subprocess.check_output(['git', '-C', str(target), 'show', f'{branch}:.github/workflows/{kind}.yml'], env=env)
-                self.assertEqual(actual, (ROOT / 'template' / f'extension-{kind}-channel-v1.yml').read_bytes())
+                expected = (ROOT / 'template' / f'extension-{kind}-channel-v1.yml').read_bytes()
+                if kind == 'ci':
+                    expected = expected.replace(b'    name: extension-required\n', f'    name: {expected_gate}\n'.encode())
+                self.assertEqual(actual, expected)
             actual = self.git(target, 'show', f'{branch}:.github/deerflow-compatibility.toml', env=env)
             import tomllib
             self.assertEqual(tomllib.loads(actual)['host_ref'], env['HOST_REF'])
@@ -653,6 +677,7 @@ class SeedChannelTest(unittest.TestCase):
             self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
             self.assertIn('already exists', again.stdout)
             self.assertFalse((tmp / 'pr.json').exists())
+            self.assertEqual((tmp / 'rules-count').read_text(), '2')
 
     def test_starter_seed_with_selected_development_host(self):
         self.run_seed('starter')
@@ -671,14 +696,40 @@ class SeedChannelTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.run_seed('root', ('symlink', path))
 
+    def test_legacy_target_uses_existing_required_name(self):
+        self.run_seed('root', rules=self.required_rules(('compatible-release / integration', 15368)),
+                      expected_gate='compatible-release / integration')
+
+    def test_invalid_required_rule_stops_actual_seed(self):
+        for rules in ([], self.required_rules(('extension-required', 99)),
+                      self.required_rules(('unexpected', 15368)),
+                      self.required_rules(('extension-required', 15368), ('compatible-release / integration', 15368))):
+            with self.subTest(rules=rules):
+                self.run_seed('root', rules=rules, expected_gate=None)
+
+    def test_changed_required_rule_stops_seed_before_push(self):
+        self.run_seed('root', second_rules=self.required_rules(('compatible-release / integration', 15368)))
+
+    def test_effective_rules_selector(self):
+        from scripts.select_seed_gate import select_gate
+        for gate in ('extension-required', 'compatible-release / integration'):
+            # The same exact context may be required by multiple active rulesets.
+            self.assertEqual(select_gate(self.required_rules((gate, 15368), (gate, 15368))), gate)
+        for rules in ({}, [None], [{'type': 'required_status_checks', 'parameters': {}}],
+                      self.required_rules(('extension-required', None)),
+                      self.required_rules(('extension-required', 15368.0))):
+            with self.subTest(rules=rules), self.assertRaises(ValueError):
+                select_gate(rules)
+
     def test_invalid_host_never_pushes_or_creates_pr(self):
         self.run_seed('root', invalid_host=True)
 
     def test_required_bridge_matches_provisioned_rule_and_fails_closed(self):
         ci = (ROOT / 'template/extension-ci-channel-v1.yml').read_text()
-        gate = ci.split('  compatible-release-gate:\n', 1)[1]
-        self.assertIn('name: compatible-release / integration', gate)
-        self.assertIn('context        = "compatible-release / integration"', (ROOT / 'template/extension.tf.tmpl').read_text())
+        gate = ci.split('  extension-required:\n', 1)[1]
+        self.assertIn('name: extension-required', gate)
+        self.assertIn('context        = "extension-required"', (ROOT / 'template/extension.tf.tmpl').read_text())
+        self.assertIn('integration_id = 15368', (ROOT / 'template/extension.tf.tmpl').read_text())
         self.assertIn('needs: shared-ci', gate)
         self.assertIn('always()', gate)
         self.assertIn("github.event_name == 'pull_request'", gate)

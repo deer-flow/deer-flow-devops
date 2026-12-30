@@ -76,9 +76,13 @@ after review, no-publish real Actions results, and explicit maintainer approval.
    and repository status-check configuration. Protect the extension's release
    tags against updates/deletion as well; the runtime check catches observed
    tag moves but is not a substitute for preventing a concurrent rewrite. The job paths gain the
-   `shared-ci /` prefix. The new-Seed caller includes the original required
-   `compatible-release / integration` check name as a success-only bridge from
-   the whole `shared-ci` job; it does not change repository rulesets. Inventory
+   `shared-ci /` prefix. New repository Terraform templates require
+   `extension-required`; the new-Seed caller is a success-only bridge from
+   the whole `shared-ci` job. Seed checks effective main-branch rules at the
+   target and renders the legacy name `compatible-release / integration` if
+   the target was provisioned before the template change. Missing or other
+   required checks, wrong GitHub App or conflicting gate names stop Seed
+   before pushing. Existing repository rulesets are not changed. Inventory
    any additional consumer-specific required checks before migrating an
    existing caller.
 4. Run a real version candidate and a no-publish tag-path rehearsal; check
