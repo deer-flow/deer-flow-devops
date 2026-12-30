@@ -202,6 +202,31 @@ class VersionWorkflowTest(unittest.TestCase):
         self.assertNotIn('environment:', simulation)
         self.assertNotIn('uses:', simulation)
 
+    def test_channel_callers_keep_one_stable_reference_and_no_mutable_tool_checkout(self):
+        ci = (ROOT / 'template/extension-ci-channel-v1.yml').read_text()
+        release = (ROOT / 'template/extension-release-channel-v1.yml').read_text()
+        for caller, file in ((ci, 'extension-channel-ci-v1.yml'), (release, 'extension-channel-release-v1.yml')):
+            self.assertEqual(caller.count('deer-flow/deer-flow-devops/'), 1)
+            self.assertIn(f'{file}@refs/heads/ci-v1', caller)
+            self.assertNotIn('PINNED_DEVOPS_COMMIT', caller)
+        for file in ('extension-channel-ci-v1.yml', 'extension-channel-release-v1.yml'):
+            workflow = (ROOT / '.github/workflows' / file).read_text()
+            self.assertIn('job.workflow_sha', workflow)
+            self.assertIn('job.workflow_repository', workflow)
+            self.assertIn('git -C version-tools rev-parse HEAD', workflow)
+            self.assertNotIn('id-token: write', workflow)
+            self.assertNotIn('contents: write', workflow)
+            self.assertNotIn('pypa/gh-action-pypi-publish', workflow)
+            self.assertNotIn('secrets: inherit', workflow)
+            self.assertNotIn('@ci-v1', workflow)
+        for privileged in ('id-token: write', 'contents: write'):
+            self.assertEqual(release.count(privileged), 1)
+        self.assertIn("needs.release-assets.result == 'success'", release)
+        self.assertIn("needs.publish.result == 'success'", release)
+        self.assertIn('release-status:', release)
+        self.assertNotIn('actions/checkout@', release)
+        self.assertIn('--channel-v1', (ROOT / '.github/workflows/extension-channel-release-v1.yml').read_text())
+
     def test_all_seed_manifests_render_shared_policy_with_pinned_workflows(self):
         from scripts.host_policy import read_policy
         script = (ROOT / 'scripts/seed_extension.sh').read_text()

@@ -6,6 +6,10 @@ on:
     paths:
       - 'template/extension-ci.yml'
       - 'template/extension-release.yml'
+      - 'template/extension-ci-channel-v1.yml'
+      - 'template/extension-release-channel-v1.yml'
+      - '.github/workflows/extension-channel-ci-v1.yml'
+      - '.github/workflows/extension-channel-release-v1.yml'
       - 'scripts/seed_extension.sh'
       - 'template/extension-host-policy.toml'
       - 'scripts/host_policy.py'

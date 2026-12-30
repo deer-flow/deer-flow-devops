@@ -58,6 +58,51 @@ class ReleaseCandidateTest(unittest.TestCase):
         ev,run,jobs=fixture()
         self.assertEqual(self.validate(ev,run,jobs),(WHEEL, SDIST))
 
+    def channel_fixture(self):
+        ev, run, jobs = fixture()
+        run["referenced_workflows"].insert(0, {
+            "path": f"{gate.DEVOPS}/.github/workflows/extension-channel-ci-v1.yml@ci-v1",
+            "ref": "refs/heads/ci-v1", "sha": PIN,
+        })
+        for job in jobs:
+            job["name"] = "shared-ci / " + job["name"]
+        return ev, run, jobs
+
+    def test_channel_candidate_requires_actual_shared_revision_and_nested_job_identity(self):
+        ev, run, jobs = self.channel_fixture()
+        self.assertEqual(self.validate(ev, run, jobs, channel_v1=True), (WHEEL, SDIST))
+        self.assertTrue(gate.trusted_candidate_workflows(run, PIN, channel_v1=True))
+        for index in range(3):
+            bad = copy.deepcopy(run)
+            bad["referenced_workflows"][index]["sha"] = "f" * 40
+            self.assertFalse(gate.trusted_candidate_workflows(bad, PIN, channel_v1=True))
+            with self.assertRaises(ValueError):
+                self.validate(ev, bad, jobs, channel_v1=True)
+        for path, ref in (("ci-v2", "refs/heads/ci-v2"), ("main", "refs/heads/main"),
+                          ("ci-v1", "refs/tags/ci-v1")):
+            bad = copy.deepcopy(run)
+            bad["referenced_workflows"][0].update(
+                path=f"{gate.DEVOPS}/.github/workflows/extension-channel-ci-v1.yml@{path}", ref=ref)
+            with self.assertRaises(ValueError):
+                self.validate(ev, bad, jobs, channel_v1=True)
+        bad = copy.deepcopy(run)
+        bad["referenced_workflows"].append({**bad["referenced_workflows"][1], "sha": "f" * 40})
+        with self.assertRaises(ValueError):
+            self.validate(ev, bad, jobs, channel_v1=True)
+        with self.assertRaises(ValueError):
+            self.validate(ev, run, fixture()[2], channel_v1=True)
+        with self.assertRaises(ValueError):
+            self.validate(ev, fixture()[1], jobs, channel_v1=True)
+        with self.assertRaises(ValueError):
+            self.validate(ev, run, jobs, channel_v1=True, devops_ref="f" * 40)
+
+    def test_channel_nested_workflow_path_may_be_branch_or_exact_commit(self):
+        ev, run, jobs = self.channel_fixture()
+        for workflow in run["referenced_workflows"][1:]:
+            workflow["path"] = workflow["path"].split("@")[0] + "@ci-v1"
+            workflow["ref"] = "refs/heads/ci-v1"
+        self.assertEqual(self.validate(ev, run, jobs, channel_v1=True), (WHEEL, SDIST))
+
     def test_reject_changed_source_tree_or_wheel(self):
         ev,run,jobs=fixture()
         for overrides in ({"tree":"f"*40},{"source_tree":"f"*40},{"wheel":b"different"},{"sdist":b"different"},{"required_hosts":{"e"*40}}):

@@ -152,9 +152,44 @@ def verify_bundle_command(args):
     print("Verified both sealed candidate distributions.")
 
 
+def trusted_candidate_workflows(run, devops_ref, *, channel_v1=False):
+    """Bind a candidate to the actual immutable GitHub-resolved workflow revision.
+
+    Legacy SHA-pinned callers retain their exact path contract. Channel callers
+    must prove the protected entry ref plus every nested workflow at the same
+    SHA; an evidence JSON assertion or a branch name alone is insufficient.
+    """
+    if not isinstance(devops_ref, str) or not SHA.fullmatch(devops_ref):
+        return False
+    refs = run.get("referenced_workflows", [])
+    if not isinstance(refs, list) or not all(isinstance(item, dict) for item in refs):
+        return False
+    names = ("extension-reusable-version-ci.yml", "extension-reusable-candidate-check.yml")
+    if channel_v1:
+        names = ("extension-channel-ci-v1.yml", *names)
+    for name in names:
+        base = f"{DEVOPS}/.github/workflows/{name}"
+        matches = [item for item in refs if isinstance(item.get("path"), str)
+                   and item["path"].split("@", 1)[0] == base]
+        if len(matches) != 1 or matches[0].get("sha") != devops_ref:
+            return False
+        entry = matches[0]
+        if channel_v1 and name == "extension-channel-ci-v1.yml":
+            if (entry["path"] not in {base + "@ci-v1", base + "@refs/heads/ci-v1"}
+                    or entry.get("ref") != "refs/heads/ci-v1"):
+                return False
+        elif channel_v1:
+            if entry["path"] not in {base + "@" + devops_ref, base + "@ci-v1",
+                                      base + "@refs/heads/ci-v1"}:
+                return False
+        elif entry["path"] != base + "@" + devops_ref:
+            return False
+    return True
+
+
 def validate_candidate(evidence, run, jobs, *, repository, version, tree,
                        devops_ref, source_tree, wheel, sdist, required_hosts,
-                       baseline_ref, required_stable_refs, release_check=False):
+                       baseline_ref, required_stable_refs, release_check=False, channel_v1=False):
     # Never promote a fork/PR run's artifacts. Green PR CI is useful feedback,
     # but a release only consumes evidence produced by the reviewed main branch.
     require(run.get("repository", {}).get("full_name") == repository
@@ -178,11 +213,10 @@ def validate_candidate(evidence, run, jobs, *, repository, version, tree,
             "candidate host declarations differ from trusted release caller")
     require(evidence.get("registry_required_hosts") == policy_from_values(baseline_ref, required_stable_refs).registry_claims,
             "candidate registry claims differ from trusted release caller")
-    workflows = {item.get("path"): item.get("sha") for item in run.get("referenced_workflows", [])}
-    for filename in ("extension-reusable-version-ci.yml", "extension-reusable-candidate-check.yml"):
-        require(workflows.get(f"{DEVOPS}/.github/workflows/{filename}@{devops_ref}") == devops_ref,
-                "candidate did not invoke the pinned DevOps workflow")
-    policy_jobs = [job for job in jobs if job.get("name") == "version-compatibility / version-policy"]
+    require(trusted_candidate_workflows(run, devops_ref, channel_v1=channel_v1),
+            "candidate did not invoke the trusted DevOps workflow revision")
+    prefix = "shared-ci / " if channel_v1 else ""
+    policy_jobs = [job for job in jobs if job.get("name") == prefix + "version-compatibility / version-policy"]
     require(len(policy_jobs) == 1 and successful_step(policy_jobs[0], "Seal reviewed release candidate evidence"),
             "required version policy did not seal evidence")
     targets = evidence.get("required_targets", [])
@@ -200,7 +234,7 @@ def validate_candidate(evidence, run, jobs, *, repository, version, tree,
     verify_required_checks(evidence, targets, release_check)
     for target in targets:
         label, host = target["label"], target["host_ref"]
-        expected = f"version-compatibility / compatibility ({label}, {host}, true) / Candidate wheel ({label})"
+        expected = f"{prefix}version-compatibility / compatibility ({label}, {host}, true) / Candidate wheel ({label})"
         matches = [job for job in jobs if job.get("name") == expected]
         require(len(matches) == 1 and successful_step(matches[0], "Run compatibility tests against the candidate wheel")
                 and successful_step(matches[0], "Write successful candidate test receipt"),
@@ -302,9 +336,8 @@ def prepare(args):
     for run in candidates:
         # Most CI runs do not contain candidate evidence. Do not inspect runs
         # without the reviewed reusable workflow at this exact tool revision.
-        expected = f"{DEVOPS}/.github/workflows/extension-reusable-version-ci.yml@{args.devops_ref}"
-        if not any(w.get("path") == expected and w.get("sha") == args.devops_ref
-                   for w in run.get("referenced_workflows", [])):
+        if not trusted_candidate_workflows(run, args.devops_ref,
+                                           channel_v1=getattr(args, "channel_v1", False)):
             continue
         if (run.get("head_branch") != "main" or run.get("head_repository", {}).get("full_name") != repo
                 or run.get("event") not in {"push", "workflow_dispatch"}):
@@ -328,7 +361,8 @@ def prepare(args):
             name, source_name = validate_candidate(ev, run, jobs, repository=repo, version=version,
                 tree=tree, source_tree=source_tree, devops_ref=args.devops_ref, wheel=wheel, sdist=source,
                 required_hosts=required_hosts, baseline_ref=args.host_ref, required_stable_refs=refs,
-                release_check=args.release_check == "true")
+                release_check=args.release_check == "true",
+                channel_v1=getattr(args, "channel_v1", False))
             args.output.mkdir(parents=True, exist_ok=True)
             require(not any(args.output.iterdir()), "release output must be empty")
             (args.output / name).write_bytes(wheel)
@@ -356,6 +390,7 @@ def main():
     p.add_argument("--host-ref", required=True)
     p.add_argument("--required-stable-refs", default="")
     p.add_argument("--release-check", choices=("true", "false"), default="false")
+    p.add_argument("--channel-v1", action="store_true", help="Require the ci-v1 entry and exact nested workflow evidence")
     v = sub.add_parser("verify-bundle")
     v.add_argument("--evidence", type=Path, required=True)
     v.add_argument("--assets", type=Path, required=True)

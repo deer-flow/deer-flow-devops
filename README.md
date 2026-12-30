@@ -209,6 +209,13 @@ source and the trusted publisher configuration. Registry independently
 verifies the actual PyPI wheel and retains human admission review. No registry
 admission checks are removed by this change.
 
+#### Opt-in centralized CI channel v1 (pilot, not yet activated)
+
+The [channel v1 design and promotion checklist](docs/ci-channel-v1.md) provides
+a single protected, review-controlled reference instead of refreshing every
+extension repository for ordinary shared CI changes. The current SHA-pinned
+templates and Seed behavior remain supported until a pilot is approved.
+
 #### One reviewed host declaration
 
 New seed imports include `.github/deerflow-compatibility.toml`, and a migration

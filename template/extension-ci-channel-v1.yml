@@ -1,0 +1,26 @@
+name: Extension CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      verify_release_candidate:
+        description: Verify the reviewed main tree as a fresh release candidate (no publishing)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  shared-ci:
+    permissions:
+      contents: read
+    uses: deer-flow/deer-flow-devops/.github/workflows/extension-channel-ci-v1.yml@refs/heads/ci-v1
+    with:
+      verify_release_candidate: ${{ github.event_name == 'workflow_dispatch' && inputs.verify_release_candidate }}
+      current_main_on_pr: false

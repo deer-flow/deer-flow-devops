@@ -1,0 +1,73 @@
+name: Release extension
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-assets:
+    permissions:
+      contents: read
+      actions: read
+    uses: deer-flow/deer-flow-devops/.github/workflows/extension-channel-release-v1.yml@refs/heads/ci-v1
+
+  publish:
+    needs: release-assets
+    # A deliberately skipped fallback is an indirect dependency.
+    if: ${{ !cancelled() && needs.release-assets.result == 'success' && needs.release-assets.outputs.artifact_name == format('release-assets-{0}', github.run_attempt) }}
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.release-assets.outputs.artifact_name }}
+          path: dist/
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          attestations: true
+
+  github-release:
+    needs: [publish, release-assets]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.release-assets.result == 'success' && needs.release-assets.outputs.artifact_name == format('release-assets-{0}', github.run_attempt) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.release-assets.outputs.artifact_name }}
+          path: dist/
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+
+  # A release must never be green when the publisher or GitHub Release is skipped.
+  release-status:
+    needs: [release-assets, publish, github-release]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require successful publication
+        env:
+          ASSETS: ${{ needs.release-assets.result }}
+          PUBLISH: ${{ needs.publish.result }}
+          GITHUB_RELEASE: ${{ needs.github-release.result }}
+        run: |
+          for result in "$ASSETS" "$PUBLISH" "$GITHUB_RELEASE"; do
+            test "$result" = success || {
+              echo "::error::Release incomplete: assets=$ASSETS publish=$PUBLISH github-release=$GITHUB_RELEASE"
+              exit 1
+            }
+          done
