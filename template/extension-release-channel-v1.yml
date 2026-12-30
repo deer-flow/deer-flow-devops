@@ -16,12 +16,49 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: deer-flow/deer-flow-devops/.github/workflows/extension-channel-release-v1.yml@refs/heads/ci-v1
+    uses: deer-flow/deer-flow-devops/.github/workflows/extension-channel-release-v1.yml@ci-v1
+
+  verify-channel:
+    needs: release-assets
+    if: ${{ !cancelled() && needs.release-assets.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Independently verify the actual channel and current attempt
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEVOPS_REF: ${{ needs.release-assets.outputs.devops_ref }}
+          ARTIFACT_NAME: ${{ needs.release-assets.outputs.artifact_name }}
+        run: |
+          import json, os, re, subprocess
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          run_id = int(os.environ["GITHUB_RUN_ID"])
+          attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+          sha = os.environ["DEVOPS_REF"]
+          if not re.fullmatch(r"[0-9a-f]{40}", sha):
+              raise ValueError("Invalid shared revision")
+          if os.environ["ARTIFACT_NAME"] != f"release-assets-{attempt}":
+              raise ValueError("Release assets are not from this attempt")
+          run = json.loads(subprocess.check_output(
+              ["gh", "api", f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}"],
+              text=True, timeout=30))
+          if run.get("id") != run_id or run.get("run_attempt") != attempt:
+              raise ValueError("Release run identity mismatch")
+          base = "deer-flow/deer-flow-devops/.github/workflows/extension-channel-release-v1.yml"
+          refs = [item for item in run.get("referenced_workflows", [])
+                  if item.get("path", "").split("@", 1)[0] == base]
+          if (len(refs) != 1 or refs[0].get("path") != base + "@ci-v1"
+                  or refs[0].get("ref") != "refs/heads/ci-v1" or refs[0].get("sha") != sha):
+              raise ValueError("Release validation did not run from protected ci-v1 at the reported revision")
+          print(f"Verified release channel SHA: {sha}")
 
   publish:
-    needs: release-assets
+    needs: [release-assets, verify-channel]
     # A deliberately skipped fallback is an indirect dependency.
-    if: ${{ !cancelled() && needs.release-assets.result == 'success' && needs.release-assets.outputs.artifact_name == format('release-assets-{0}', github.run_attempt) }}
+    if: ${{ !cancelled() && needs.release-assets.result == 'success' && needs.verify-channel.result == 'success' && needs.release-assets.outputs.artifact_name == format('release-assets-{0}', github.run_attempt) }}
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -54,20 +91,21 @@ jobs:
 
   # A release must never be green when the publisher or GitHub Release is skipped.
   release-status:
-    needs: [release-assets, publish, github-release]
+    needs: [release-assets, verify-channel, publish, github-release]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:
       - name: Require successful publication
         env:
+          CHANNEL: ${{ needs.verify-channel.result }}
           ASSETS: ${{ needs.release-assets.result }}
           PUBLISH: ${{ needs.publish.result }}
           GITHUB_RELEASE: ${{ needs.github-release.result }}
         run: |
-          for result in "$ASSETS" "$PUBLISH" "$GITHUB_RELEASE"; do
+          for result in "$CHANNEL" "$ASSETS" "$PUBLISH" "$GITHUB_RELEASE"; do
             test "$result" = success || {
-              echo "::error::Release incomplete: assets=$ASSETS publish=$PUBLISH github-release=$GITHUB_RELEASE"
+              echo "::error::Release incomplete: channel=$CHANNEL assets=$ASSETS publish=$PUBLISH github-release=$GITHUB_RELEASE"
               exit 1
             }
           done

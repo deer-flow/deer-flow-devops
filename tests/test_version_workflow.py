@@ -206,8 +206,8 @@ class VersionWorkflowTest(unittest.TestCase):
         ci = (ROOT / 'template/extension-ci-channel-v1.yml').read_text()
         release = (ROOT / 'template/extension-release-channel-v1.yml').read_text()
         for caller, file in ((ci, 'extension-channel-ci-v1.yml'), (release, 'extension-channel-release-v1.yml')):
-            self.assertEqual(caller.count('deer-flow/deer-flow-devops/'), 1)
-            self.assertIn(f'{file}@refs/heads/ci-v1', caller)
+            self.assertEqual(caller.count('uses: deer-flow/deer-flow-devops/'), 1)
+            self.assertIn(f'{file}@ci-v1', caller)
             self.assertNotIn('PINNED_DEVOPS_COMMIT', caller)
         for file in ('extension-channel-ci-v1.yml', 'extension-channel-release-v1.yml'):
             workflow = (ROOT / '.github/workflows' / file).read_text()
@@ -226,6 +226,38 @@ class VersionWorkflowTest(unittest.TestCase):
         self.assertIn('release-status:', release)
         self.assertNotIn('actions/checkout@', release)
         self.assertIn('--channel-v1', (ROOT / '.github/workflows/extension-channel-release-v1.yml').read_text())
+
+    def test_local_publisher_independently_checks_actual_release_channel_reference(self):
+        import json
+        from unittest.mock import patch
+        template = (ROOT / 'template/extension-release-channel-v1.yml').read_text()
+        verify = template.split('  verify-channel:\n', 1)[1].split('  publish:', 1)[0]
+        self.assertIn('actions: read', verify)
+        self.assertNotIn('id-token: write', verify)
+        publish = template.split('  publish:\n', 1)[1].split('  github-release:', 1)[0]
+        self.assertIn("needs.verify-channel.result == 'success'", publish)
+        code = textwrap.dedent(verify.split('        run: |\n', 1)[1])
+        sha = 'a' * 40
+        base = 'deer-flow/deer-flow-devops/.github/workflows/extension-channel-release-v1.yml'
+        run = {'id': 42, 'run_attempt': 2, 'referenced_workflows': [
+            {'path': base + '@ci-v1', 'ref': 'refs/heads/ci-v1', 'sha': sha}]}
+        env = {'GITHUB_REPOSITORY': 'deer-flow/deerflow-extension-demo', 'GITHUB_RUN_ID': '42',
+               'GITHUB_RUN_ATTEMPT': '2', 'DEVOPS_REF': sha, 'ARTIFACT_NAME': 'release-assets-2'}
+        def validate(received, overrides=None):
+            with patch.dict(os.environ, {**env, **(overrides or {})}, clear=True), \
+                 patch('subprocess.check_output', return_value=json.dumps(received)):
+                exec(code, {})
+        validate(run)
+        for bad in (
+            {**run, 'run_attempt': 1},
+            {**run, 'referenced_workflows': [{'path': base + '@ci-v1', 'ref': 'refs/tags/ci-v1', 'sha': sha}]},
+            {**run, 'referenced_workflows': [{'path': base + '@ci-v1', 'ref': 'refs/heads/ci-v1', 'sha': 'b' * 40}]},
+            {**run, 'referenced_workflows': []},
+        ):
+            with self.subTest(bad=bad), self.assertRaises((AssertionError, ValueError)):
+                validate(bad)
+        with self.assertRaises((AssertionError, ValueError)):
+            validate(run, {'ARTIFACT_NAME': 'release-assets-1'})
 
     def test_all_seed_manifests_render_shared_policy_with_pinned_workflows(self):
         from scripts.host_policy import read_policy

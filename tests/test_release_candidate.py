@@ -64,6 +64,8 @@ class ReleaseCandidateTest(unittest.TestCase):
             "path": f"{gate.DEVOPS}/.github/workflows/extension-channel-ci-v1.yml@ci-v1",
             "ref": "refs/heads/ci-v1", "sha": PIN,
         })
+        for item in run["referenced_workflows"]:
+            item["ref"] = "refs/heads/ci-v1"
         for job in jobs:
             job["name"] = "shared-ci / " + job["name"]
         return ev, run, jobs

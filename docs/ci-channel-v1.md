@@ -6,13 +6,16 @@ Ordinary shared fixes should need one DevOps change, not a fleet of extension PR
 Consumers migrate once to the two opt-in channel templates:
 
 - `template/extension-ci-channel-v1.yml` calls the single read-only
-  `extension-channel-ci-v1.yml@refs/heads/ci-v1` entry (job ID `shared-ci`).
+  `extension-channel-ci-v1.yml@ci-v1` entry (job ID `shared-ci`).
   Keep each extension's reviewed host TOML and optional PR advisory setting.
 - `template/extension-release-channel-v1.yml` calls read-only
-  `extension-channel-release-v1.yml@refs/heads/ci-v1` for exact tag
+  `extension-channel-release-v1.yml@ci-v1` for exact tag
   validation and candidate reuse/fallback. PyPI OIDC, GitHub Release contents
   write and the terminal publication gate remain in the reviewed caller
-  workflow. No secrets are inherited. The shared workflow never publishes.
+  workflow. A separate caller-local read-only verification queries GitHub's
+  actual run-attempt workflow metadata, rejects tag shadowing, wrong SHA and
+  stale artifact names before enabling publication. No secrets are inherited.
+  The shared workflow never publishes.
 
 Nested workflow calls use relative paths, so every job in one top-level
 invocation executes the same centrally selected revision. The host-policy job
@@ -34,7 +37,9 @@ referenced workflow; always use a whole-run retry when regenerating artifacts.
 ## Activation and promotion (maintainer controlled)
 
 This PR does not create or change the production `ci-v1` branch, rules,
-permissions, Seed defaults, or any existing extension caller. Activate only
+permissions, Seed defaults, or any existing extension caller. The short branch name is used because an actual Actions pilot rejected the
+full refs/heads selector at workflow scheduling; verify the resolved ref and
+prevent a same-name tag. Activate only
 after review, no-publish real Actions results, and explicit maintainer approval.
 
 1. Protect the new `ci-v1` branch and prevent a same-name tag from shadowing it:

@@ -179,8 +179,9 @@ def trusted_candidate_workflows(run, devops_ref, *, channel_v1=False):
                     or entry.get("ref") != "refs/heads/ci-v1"):
                 return False
         elif channel_v1:
-            if entry["path"] not in {base + "@" + devops_ref, base + "@ci-v1",
-                                      base + "@refs/heads/ci-v1"}:
+            if (entry["path"] not in {base + "@" + devops_ref, base + "@ci-v1",
+                                       base + "@refs/heads/ci-v1"}
+                    or entry.get("ref") != "refs/heads/ci-v1"):
                 return False
         elif entry["path"] != base + "@" + devops_ref:
             return False
