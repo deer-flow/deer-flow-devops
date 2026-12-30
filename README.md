@@ -193,7 +193,11 @@ A separate job checks the sealed fallback evidence against the tag and attempt,
 then uploads only the verified wheel and sdist. The isolated PyPI Trusted
 Publishing job downloads these assets and uses OIDC (and publisher attestations)
 without checking out or executing extension code. GitHub Release uses the same
-artifact, without rebuilding it. If the full candidate attempt fails, rerun the
+artifact, without rebuilding it. Publication explicitly requires successful
+verified assets even when the unused fallback job is skipped; the terminal
+release-status check rejects any incomplete release. No-publish CI exercises
+GitHub's actual scheduling for reuse, fallback and a blocked candidate.
+If the full candidate attempt fails, rerun the
 whole workflow to keep all evidence together, rather than mixing attempts.
 If PyPI succeeded but the GitHub Release failed, recover only the GitHub Release
 from the verified assets; do not republish the same version.

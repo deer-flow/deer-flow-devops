@@ -18,6 +18,7 @@ on:
       - '.github/workflows/extension-reusable-candidate-check.yml'
       - '.github/workflows/extension-reusable-version-ci.yml'
       - '.github/workflows/release-workflow-check.yml'
+      - '.github/workflows/release-dag-simulation.yml'
       - 'scripts/register_extension.py'
       - 'tests/test_register_extension.py'
       - '.github/workflows/register-extension.yml'
@@ -95,3 +96,15 @@ jobs:
             --repository deer-flow/deerflow-extension-report-sections \
             --source-sha 8f946a454116206ccf07a95c36ff354b7cb00700 \
             --version 0.1.1 --devops-ref "$DEVOPS_REF"
+
+  smoke-release-dag:
+    name: Release scheduling (no publishing)
+    needs: version-plan
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [reuse, fallback, invalid]
+    permissions: {}
+    uses: ./.github/workflows/release-dag-simulation.yml
+    with:
+      scenario: ${{ matrix.scenario }}
