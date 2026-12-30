@@ -165,6 +165,43 @@ class VersionWorkflowTest(unittest.TestCase):
         self.assertIn('id-token: write', suffix)
         self.assertNotIn('actions/checkout@', suffix)
 
+    def test_publish_explicitly_requires_verified_assets_despite_skipped_ancestor(self):
+        template = (ROOT / 'template/extension-release.yml').read_text()
+        publish = template.split('  publish:\n', 1)[1].split('  github-release:', 1)[0]
+        self.assertIn("if: ${{ !cancelled() && needs.release-assets.result == 'success' }}", publish)
+
+    def test_github_release_requires_both_successful_jobs(self):
+        template = (ROOT / 'template/extension-release.yml').read_text()
+        release = template.split('  github-release:\n', 1)[1].split('  release-status:', 1)[0]
+        self.assertIn("if: ${{ !cancelled() && needs.publish.result == 'success' && needs.release-assets.result == 'success' }}", release)
+
+    def test_terminal_status_prevents_an_unpublished_green_release(self):
+        template = (ROOT / 'template/extension-release.yml').read_text()
+        self.assertIn('  release-status:\n', template)
+        status = template.split('  release-status:\n', 1)[1]
+        self.assertIn('needs: [prepare, release-assets, publish, github-release]', status)
+        self.assertIn('if: ${{ !cancelled() }}', status)
+        for name in ('prepare', 'release-assets', 'publish', 'github-release'):
+            self.assertIn('needs.' + name + '.result', status)
+
+    def test_real_actions_simulation_matches_production_job_dependencies_and_guards(self):
+        import re
+        template = (ROOT / 'template/extension-release.yml').read_text()
+        simulation = (ROOT / '.github/workflows/release-dag-simulation.yml').read_text()
+        for job in ('fallback', 'release-assets', 'publish', 'github-release', 'release-status'):
+            def scheduling(workflow):
+                block = workflow.split('  ' + job + ':\n', 1)[1]
+                block = re.split(r'^  [a-z-]+:', block, maxsplit=1, flags=re.M)[0]
+                return re.search(r'^    needs:.*$', block, re.M).group(), re.search(
+                    r'^    if:.*(?:\n      [^\n]+)*', block, re.M).group()
+            with self.subTest(job=job):
+                self.assertEqual(scheduling(template), scheduling(simulation))
+        self.assertIn('permissions: {}', simulation)
+        self.assertNotIn('id-token: write', simulation)
+        self.assertNotIn('contents: write', simulation)
+        self.assertNotIn('environment:', simulation)
+        self.assertNotIn('uses:', simulation)
+
     def test_all_seed_manifests_render_shared_policy_with_pinned_workflows(self):
         from scripts.host_policy import read_policy
         script = (ROOT / 'scripts/seed_extension.sh').read_text()

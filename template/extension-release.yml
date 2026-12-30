@@ -170,6 +170,8 @@ jobs:
 
   publish:
     needs: release-assets
+    # A deliberately skipped fallback is an indirect dependency.
+    if: ${{ !cancelled() && needs.release-assets.result == 'success' }}
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -186,6 +188,7 @@ jobs:
 
   github-release:
     needs: [publish, release-assets]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.release-assets.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -198,3 +201,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+
+  # A release must never be green when the publisher or GitHub Release is skipped.
+  release-status:
+    needs: [prepare, release-assets, publish, github-release]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require successful publication
+        env:
+          PREPARE: ${{ needs.prepare.result }}
+          ASSETS: ${{ needs.release-assets.result }}
+          PUBLISH: ${{ needs.publish.result }}
+          GITHUB_RELEASE: ${{ needs.github-release.result }}
+        run: |
+          for result in "$PREPARE" "$ASSETS" "$PUBLISH" "$GITHUB_RELEASE"; do
+            test "$result" = success || {
+              echo "::error::Release incomplete: prepare=$PREPARE assets=$ASSETS publish=$PUBLISH github-release=$GITHUB_RELEASE"
+              exit 1
+            }
+          done

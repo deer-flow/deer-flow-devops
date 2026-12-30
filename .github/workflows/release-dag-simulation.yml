@@ -1,0 +1,86 @@
+name: Simulate release job scheduling (no publishing)
+
+on:
+  workflow_call:
+    inputs:
+      scenario:
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      reused: ${{ steps.path.outputs.reused }}
+    steps:
+      - id: path
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+        run: |
+          case "$SCENARIO" in
+            reuse) echo 'reused=true' >> "$GITHUB_OUTPUT" ;;
+            fallback|fallback-fails) echo 'reused=false' >> "$GITHUB_OUTPUT" ;;
+            invalid) echo 'reused=invalid' >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
+
+  fallback:
+    needs: prepare
+    if: needs.prepare.outputs.reused == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          SCENARIO: ${{ inputs.scenario }}
+        run: test "$SCENARIO" != fallback-fails
+
+  release-assets:
+    needs: [prepare, fallback]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      ((needs.prepare.outputs.reused == 'true' && needs.fallback.result == 'skipped') ||
+      (needs.prepare.outputs.reused == 'false' && needs.fallback.result == 'success'))
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'simulated verified assets'
+
+  publish:
+    needs: release-assets
+    if: ${{ !cancelled() && needs.release-assets.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'simulated PyPI publication only'
+
+  github-release:
+    needs: [publish, release-assets]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.release-assets.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'simulated GitHub Release only'
+
+  release-status:
+    needs: [prepare, release-assets, publish, github-release]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Assert real GitHub scheduling results
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          PREPARE: ${{ needs.prepare.result }}
+          ASSETS: ${{ needs.release-assets.result }}
+          PUBLISH: ${{ needs.publish.result }}
+          GITHUB_RELEASE: ${{ needs.github-release.result }}
+        run: |
+          test "$PREPARE" = success
+          case "$SCENARIO" in
+            reuse|fallback)
+              test "$ASSETS" = success
+              test "$PUBLISH" = success
+              test "$GITHUB_RELEASE" = success ;;
+            invalid|fallback-fails)
+              test "$ASSETS" = skipped
+              test "$PUBLISH" = skipped
+              test "$GITHUB_RELEASE" = skipped ;;
+            *) exit 1 ;;
+          esac
