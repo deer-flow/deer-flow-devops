@@ -1,0 +1,9 @@
+{
+  "repository": "deerflow-extension-bots",
+  "host_ref": "0995c4653856e86e2269808e435c3b3e7038f87e",
+  "source": {
+    "repository": "YukoOshima/deerflow-bot-host",
+    "ref": "2576331113f9fb8b97cd6079fe2fac658e3fc025",
+    "path": "extension"
+  }
+}
