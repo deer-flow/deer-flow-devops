@@ -8,7 +8,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: terraform-check-${{ github.event.pull_request.number || github.ref }}
+  # Called jobs inherit the caller's push/PR event. Keep manual dispatches
+  # per ref and let each required-CI caller own its cancellation lifecycle.
+  group: terraform-check-${{ github.event_name == 'workflow_dispatch' && github.ref || format('called-{0}', github.run_id) }}
   cancel-in-progress: true
 
 jobs:
