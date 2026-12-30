@@ -1,0 +1,80 @@
+# Existing rollout record: all five exact reviewed PRs were opened 2026-12-30.
+# Dry-run validates their original source, template and existing PR identities.
+# The recorded heads are read-only and are never pushed over or recreated.
+mode = "ci-v1"
+template_ref = "b8aed3844c1cf2ba8a98aa4f39b5f48b1664cecd"
+
+[[targets]]
+repository = "deerflow-extension-opendockit"
+base_sha = "d5055e890ddb12875185c297d416e1895665df92"
+previous_devops_ref = "c35fdfbf0c51f8dc8340e055cc55f0536c5bad9e"
+ci_blob = "af0585ec859a0345ce0394a8aec7fea4de1a5e6b"
+release_blob = "d15ec5a57d7c0ceac453baba1a76db4ca2201506"
+policy_blob = "53227720160dd697b39ebe2d4b2bf6982d59aba2"
+hook_blob = "9b9141d15e0e71efd39ad2235373eca037cf50aa"
+host_ref = "67acf28bdc15a2e252708817b397e192eccd587a"
+current_main_on_pr = false
+required_checks = ["compatible-release / integration"]
+existing_pr = 8
+existing_head_sha = "f18affdb4b9c68adc87eabf664a99062f0845a0e"
+existing_ci_blob = "4080907e01739af0daa0837c88b0a4074d570f29"
+
+[[targets]]
+repository = "deerflow-extension-notebook-preview"
+base_sha = "466ffe649779e179a832a61d888870e7dad57ba7"
+previous_devops_ref = "c35fdfbf0c51f8dc8340e055cc55f0536c5bad9e"
+ci_blob = "af0585ec859a0345ce0394a8aec7fea4de1a5e6b"
+release_blob = "d15ec5a57d7c0ceac453baba1a76db4ca2201506"
+policy_blob = "3576d1730dd4f895a1bcc8caf4604320f32aa732"
+hook_blob = "181b8d08048b0a3d2938f79eee7fbea98e01a463"
+host_ref = "14d1fb83fb27d34f9afd253c0b1518f0229fd528"
+current_main_on_pr = false
+required_checks = ["compatible-release / integration"]
+existing_pr = 9
+existing_head_sha = "88ffebd0e374f109fc759d0417278711a03a45e5"
+existing_ci_blob = "4080907e01739af0daa0837c88b0a4074d570f29"
+
+[[targets]]
+repository = "deerflow-extension-render-sandbox"
+base_sha = "3ff3029f1996116504fd3a4728f04e76277cbced"
+previous_devops_ref = "1797661dc0fec47480617a8bd2a2c502c4366951"
+ci_blob = "0385b794b57d804f2703ee6145a57439494a185f"
+release_blob = "7461534765a60cd5c25ce5aabad2c2fbb80b2361"
+policy_blob = "7a7370dca3ca38619ae762fb775e591afc781f96"
+host_ref = "40c0d6a471a050cd57e3a0d0324bec997fdb33e9"
+current_main_on_pr = false
+required_checks = ["compatible-release / integration"]
+existing_pr = 3
+existing_head_sha = "8e06d936cbcb51f3072730a31f480e3ada28ee98"
+existing_ci_blob = "4cd954515967817b8835095d493ce829b1159c37"
+
+[[targets]]
+repository = "deerflow-extension-research-evidence"
+base_sha = "5dfa931d12b4e76b4153a39597fe0f6d95a17e8f"
+previous_devops_ref = "4c0c89d2153fb3a1f5985053fc6ecc863a78d2b1"
+ci_blob = "929d113017b5b424124889c8372dd4149aeb9834"
+release_blob = "e30eb842e1e5f26a070b44b845135e1d85c93623"
+policy_blob = "d0900b263154dbca21aa39e0066c9ddf5648bf2d"
+host_ref = "9e30379a5581e3fa4c3b468732de9edc9f1b3ddb"
+current_main_on_pr = false
+required_checks = ["compatible-release / integration"]
+extra_jobs = ["browser", "locked-host"]
+# locked-host independently validates the immutable host and uses no policy outputs.
+independent_host_policy_jobs = ["locked-host"]
+existing_pr = 12
+existing_head_sha = "264c14af5a60505589b43d5117106598523fa4f7"
+existing_ci_blob = "53cfa06bd1f81009af85aae9db3f87f9f3de30a5"
+
+[[targets]]
+repository = "deerflow-extension-bots"
+base_sha = "01369b88b4fb7878e56c10edbe497241585c1b52"
+previous_devops_ref = "ee9d2ffc3e410bdff6600243129ea4111ba89f38"
+ci_blob = "378c8114453e08915f87cc73a6437ccacf9f1a98"
+release_blob = "2fe8e6e7c0b791525ddd8dfecf3b25eb4f9668e6"
+policy_blob = "75ed6eaaed2cd99447f5603688ae0c9b475c532a"
+host_ref = "0995c4653856e86e2269808e435c3b3e7038f87e"
+current_main_on_pr = true
+required_checks = ["compatible-release / integration"]
+existing_pr = 9
+existing_head_sha = "e8ec453e0b07a14408f01b71748604c920626b13"
+existing_ci_blob = "bf026aac29f28ac31c6c776a8a2951bdc9bdfd08"

@@ -1,4 +1,5 @@
-# Initial allowlisted batch. Review any main/workflow drift before changing hashes.
+# Historical #66 pilot only; already adopted. Not the default ci-v1 rollout.
+# Old base commits and workflow blobs are retained for audit, not new PRs.
 devops_ref = "c35fdfbf0c51f8dc8340e055cc55f0536c5bad9e"
 
 [[targets]]

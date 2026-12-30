@@ -128,6 +128,8 @@ def render_pr_body(entry, pin):
 
 
 def migrate(config_path, publish=False, names=(), actor=None):
+    if publish:
+        raise ValueError("The historical pinned migration is read-only; use ci-v1 mode")
     config = load_config(config_path)
     pin = config["devops_ref"]
     templates = {kind: subprocess.check_output(["git", "-C", str(ROOT), "show", f"{pin}:template/extension-{kind}.yml"])
@@ -135,26 +137,15 @@ def migrate(config_path, publish=False, names=(), actor=None):
     targets = [e for e in config["targets"] if not names or e["repository"] in names]
     if names and set(names) != {e["repository"] for e in targets}:
         raise ValueError("Unknown requested migration targets")
-    branch = "migration/release-candidate-" + pin[:12]
-    if publish and (not actor or gh("api", "user", "--jq", ".login") != actor):
-        raise ValueError("--create-pr requires --expected-actor matching the authorized GitHub CLI account")
-    results = []
     for entry in targets:
         name = entry["repository"]
         repo = "deer-flow/" + name
-        if publish:
-            existing = json.loads(gh("pr", "list", "-R", repo, "--state", "all",
-                                     "--head", branch, "--json", "url,state"))
-            if existing:
-                print(f"{repo}: existing migration: {existing}")
-                results.extend(e["url"] for e in existing)
-                continue
         with tempfile.TemporaryDirectory(prefix="deerflow-patch-") as tmp:
             root = Path(tmp) / name
             subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--branch", "main",
                             "https://github.com/" + repo + ".git", str(root)], check=True)
             if git(root, "rev-parse", "HEAD") != entry["base_sha"]:
-                raise ValueError(f"{repo}: main changed; review and update the migration config")
+                raise ValueError(f"{repo}: historical main changed; do not replay the migration")
             hook = None
             if "hook" in entry:
                 path = config_path.parent / entry["hook"]
@@ -166,40 +157,29 @@ def migrate(config_path, publish=False, names=(), actor=None):
                 continue
             print(f"\n== {repo} ==\n", flush=True)
             show_diff(root, plan)
-            if not publish:
-                continue
-            if git(root, "ls-remote", "--heads", "origin", branch):
-                raise ValueError(f"{repo}: branch exists without a migration PR; inspect manually")
-            subprocess.run(["git", "-C", str(root), "switch", "-c", branch], check=True)
-            apply(plan)
-            subprocess.run(["python3", str(ROOT / "scripts/host_policy.py"),
-                            str(root / ".github/deerflow-compatibility.toml")], check=True)
-            if hook is not None:
-                subprocess.run(["bash", "-n", str(root / ".github/scripts/release-check.sh")], check=True)
-            subprocess.run(["actionlint", str(root / ".github/workflows/ci.yml"),
-                            str(root / ".github/workflows/release.yml")], cwd=root, check=True)
-            subprocess.run(["git", "-C", str(root), "diff", "--check"], check=True)
-            subprocess.run(["git", "-C", str(root), "add", "--", *[str(p.relative_to(root)) for p in plan]], check=True)
-            subprocess.run(["git", "-C", str(root), "commit", "-m", "Adopt verified release candidate workflow"], check=True)
-            subprocess.run(["git", "-C", str(root), "-c", "credential.helper=", "-c",
-                            "credential.helper=!gh auth git-credential", "push", "-u", "origin", branch], check=True)
-            body = render_pr_body(entry, pin)
-            url = gh("pr", "create", "--draft", "-R", repo, "--base", "main", "--head", branch,
-                     "--title", "Adopt verified release candidate workflow", "--body", body)
-            results.append(url)
-            print(f"Created Draft PR: {url}", flush=True)
-    if results:
-        print("\nMigration PRs:\n" + "\n".join(results))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=ROOT / "patches/release-candidate.toml")
+    parser.add_argument("--config", type=Path, help="Reviewed migration config; default is the read-only ci-v1 rollout record")
     parser.add_argument("--target", action="append", default=[])
     parser.add_argument("--create-pr", action="store_true", help="Explicitly push independent branches and open Draft PRs")
     parser.add_argument("--expected-actor", help="Expected authenticated GitHub login; required for --create-pr")
     args = parser.parse_args()
-    migrate(args.config.resolve(), args.create_pr, args.target, args.expected_actor)
+    if args.create_pr and args.config is None:
+        parser.error("--create-pr requires an explicit reviewed --config")
+    path = (args.config or ROOT / "patches/ci-v1-pilot.toml").resolve()
+    data = tomllib.loads(path.read_text())
+    if data.get("mode") == "ci-v1":
+        # Support direct `python3 patches/migrate_release.py` invocation.
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from patches.channel_migration import migrate_channel
+        migrate_channel(path, args.create_pr, args.target, args.expected_actor)
+    elif args.create_pr:
+        parser.error("The original pinned campaign is historical and read-only; use a reviewed ci-v1 config")
+    else:
+        migrate(path, False, args.target, args.expected_actor)
 
 
 if __name__ == "__main__":
