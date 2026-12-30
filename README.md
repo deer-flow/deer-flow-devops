@@ -322,7 +322,19 @@ collaborator grants in reviewed Terraform. Organization-side team members,
 other permission levels and release publishers are not inferred as public
 support contacts. If no such grant is declared, the field is left for human
 review. An existing record keeps its category, maintainers (including an absent
-or empty field) and earlier verified hosts; only the new version is added.
+or empty field), earlier verified hosts and any other curated fields. Each new
+release also checks its conventional documentation manifest at the resolved
+release commit. If the record lacks a manifest reference and the released
+manifest has usable localized display metadata, the same registration draft
+adds `documentation.manifest_path` without deleting the legacy display fields.
+An already configured reference is never overwritten. Missing/invalid manifests
+and missing `zh-CN` are review notes, not reasons to block
+registration. The draft reports changed display fields relative to the published
+catalog snapshot and category differences for human review. The Registry website
+still derives display metadata from its referenced manifest on the extension's
+main branch when rebuilt, so reviewers should check the preview; the registration
+job does not pin or rewrite that site's content. Already registered versions
+remain skipped and no additional PR is opened just for a metadata check.
 
 The draft mentions individual maintainers from the existing Registry record.
 For a first registration (or when no individual is recorded), it uses the
