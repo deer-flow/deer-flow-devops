@@ -50,7 +50,10 @@ after review, no-publish real Actions results, and explicit maintainer approval.
      or force pushes, and a reliable required CI gate. Existing workflows
      have path filters: use an always-triggered aggregate required gate with
      validated scope/required checks, not unconditional per-job requirements
-     for workflows that might not run. Restrict or document emergency bypass.
+     for workflows that might not run. Require the unique `devops-required`
+     check after it has run successfully on main; documentation-only changes
+     still get the terminal gate while executable/unknown changes fail closed
+     or exercise all relevant validation lanes. Restrict or document emergency bypass.
    - **ci-v1**: restrict branch creation and updates to approved promotion
      maintainers or a dedicated identity; prohibit deletes and force pushes
      in an independent no-bypass ruleset. Do not require a second PR merge to

@@ -1,32 +1,7 @@
 name: Extension version workflow checks
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'template/extension-ci.yml'
-      - 'template/extension-release.yml'
-      - 'template/extension-ci-channel-v1.yml'
-      - 'template/extension-release-channel-v1.yml'
-      - '.github/workflows/extension-channel-ci-v1.yml'
-      - '.github/workflows/extension-channel-release-v1.yml'
-      - 'scripts/seed_extension.sh'
-      - 'template/extension-host-policy.toml'
-      - 'scripts/host_policy.py'
-      - 'scripts/candidate_dependencies.py'
-      - 'scripts/plan_version_hosts.py'
-      - 'scripts/release_candidate.py'
-      - 'tests/test_release_candidate.py'
-      - 'tests/test_version_workflow.py'
-      - '.github/workflows/extension-reusable-ci.yml'
-      - '.github/workflows/extension-reusable-candidate-check.yml'
-      - '.github/workflows/extension-reusable-version-ci.yml'
-      - '.github/workflows/release-workflow-check.yml'
-      - '.github/workflows/release-dag-simulation.yml'
-      - 'scripts/register_extension.py'
-      - 'tests/test_register_extension.py'
-      - '.github/workflows/register-extension.yml'
-      - '.github/workflows/register-extensions.yml'
+  workflow_call:
 
 permissions:
   contents: read
