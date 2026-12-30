@@ -3,6 +3,9 @@ name: DevOps required CI
 on:
   pull_request:
     branches: [main]
+    # Retargeting an existing PR changes its base without a head push. Keep
+    # edited events eligible so the required check is always emitted.
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 
@@ -10,8 +13,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: devops-required-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Only superseded PR runs can be cancelled. Consecutive pushes validate
+  # different before..head ranges, so each must finish independently.
+  group: devops-required-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('push-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   scope:

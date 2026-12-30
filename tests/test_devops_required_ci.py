@@ -1,5 +1,7 @@
 import itertools
 import subprocess
+import sys
+import tempfile
 import textwrap
 import unittest
 from pathlib import Path
@@ -52,6 +54,60 @@ class ScopeTest(unittest.TestCase):
         for override in ({"SCOPE_RESULT": "failure"}, {"RELEASE_EXPECTED": ""}):
             result = subprocess.run(["bash", "-e", "-c", script], env={**env, **override}, capture_output=True)
             self.assertNotEqual(result.returncode, 0, override)
+
+    def test_retarget_edits_schedule_the_required_check(self):
+        workflow = (ROOT / ".github/workflows/devops-required.yml").read_text()
+        trigger = workflow.split("permissions:", 1)[0]
+        self.assertIn("types: [opened, synchronize, reopened, edited]", trigger)
+        self.assertIn("branches: [main]", trigger)
+
+    def test_pushes_have_independent_groups_and_validate_their_own_diffs(self):
+        workflow = (ROOT / ".github/workflows/devops-required.yml").read_text()
+        self.assertIn("group: devops-required-${{ github.event_name == 'pull_request' && "
+                      "format('pr-{0}', github.event.pull_request.number) || "
+                      "format('push-{0}', github.run_id) }}", workflow)
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", workflow)
+        # Exercise the real scope CLI against consecutive pushes, not a mocked diff.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", directory, *args], text=True).strip()
+
+            def commit(message):
+                git("add", ".")
+                git("-c", "user.name=CI fixture", "-c", "user.email=ci-fixture@example.invalid",
+                    "commit", "-m", message)
+                return git("rev-parse", "HEAD")
+
+            def scope(base, head):
+                self.assertEqual(git("rev-parse", "HEAD"), head)
+                result = subprocess.check_output([sys.executable, str(ROOT / "scripts/devops_ci_scope.py"),
+                                                  "--base", base, "--head", head], cwd=root, text=True)
+                return dict(line.split("=") for line in result.splitlines())
+
+            git("init", "-q")
+            (root / "README.md").write_text("initial\n")
+            initial = commit("initial")
+            (root / "scheduler").mkdir()
+            (root / "scheduler/worker.mjs").write_text("// updated scheduler\n")
+            push_a = commit("A: scheduler change")
+            self.assertEqual(scope(initial, push_a),
+                             {"terraform": "false", "release": "false", "scheduler": "true"})
+            (root / "README.md").write_text("docs-only\n")
+            push_b = commit("B: documentation change")
+            self.assertEqual(scope(push_a, push_b),
+                             {"terraform": "false", "release": "false", "scheduler": "false"})
+            # B only considers A..B, so it cannot substitute for A's scheduler validation.
+            self.assertEqual(scope(initial, push_b)["scheduler"], "true")
+
+    def test_manual_terraform_and_called_runs_have_separate_groups(self):
+        workflow = (ROOT / ".github/workflows/terraform-check.yml").read_text()
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertIn("workflow_call:", workflow)
+        self.assertIn("group: terraform-check-${{ github.event_name == 'workflow_dispatch' && "
+                      "github.ref || format('called-{0}', github.run_id) }}", workflow)
+        self.assertIn("cancel-in-progress: true", workflow)
 
     def test_single_aggregate_always_runs_for_main_pull_requests(self):
         workflow = (ROOT / ".github/workflows/devops-required.yml").read_text()
