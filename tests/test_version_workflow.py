@@ -202,6 +202,113 @@ class VersionWorkflowTest(unittest.TestCase):
         self.assertNotIn('environment:', simulation)
         self.assertNotIn('uses:', simulation)
 
+    def test_channel_callers_keep_one_stable_reference_and_no_mutable_tool_checkout(self):
+        ci = (ROOT / 'template/extension-ci-channel-v1.yml').read_text()
+        release = (ROOT / 'template/extension-release-channel-v1.yml').read_text()
+        for caller, file in ((ci, 'extension-channel-ci-v1.yml'), (release, 'extension-channel-release-v1.yml')):
+            self.assertEqual(caller.count('uses: deer-flow/deer-flow-devops/'), 1)
+            self.assertIn(f'{file}@ci-v1', caller)
+            self.assertNotIn('PINNED_DEVOPS_COMMIT', caller)
+        for file in ('extension-channel-ci-v1.yml', 'extension-channel-release-v1.yml'):
+            workflow = (ROOT / '.github/workflows' / file).read_text()
+            self.assertIn('job.workflow_sha', workflow)
+            self.assertIn('job.workflow_repository', workflow)
+            self.assertIn('git -C version-tools rev-parse HEAD', workflow)
+            self.assertNotIn('id-token: write', workflow)
+            self.assertNotIn('contents: write', workflow)
+            self.assertNotIn('pypa/gh-action-pypi-publish', workflow)
+            self.assertNotIn('secrets: inherit', workflow)
+            self.assertNotIn('@ci-v1', workflow)
+        for privileged in ('id-token: write', 'contents: write'):
+            self.assertEqual(release.count(privileged), 1)
+        self.assertIn("needs.release-assets.result == 'success'", release)
+        self.assertIn("needs.publish.result == 'success'", release)
+        self.assertIn('release-status:', release)
+        self.assertNotIn('actions/checkout@', release)
+        self.assertIn('--channel-v1', (ROOT / '.github/workflows/extension-channel-release-v1.yml').read_text())
+
+    def test_local_publisher_independently_checks_actual_release_channel_reference(self):
+        import json
+        from unittest.mock import patch
+        template = (ROOT / 'template/extension-release-channel-v1.yml').read_text()
+        verify = template.split('  verify-channel:\n', 1)[1].split('  publish:', 1)[0]
+        self.assertIn('actions: read', verify)
+        self.assertNotIn('id-token: write', verify)
+        publish = template.split('  publish:\n', 1)[1].split('  github-release:', 1)[0]
+        self.assertIn("needs.verify-channel.result == 'success'", publish)
+        code = textwrap.dedent(verify.split('        run: |\n', 1)[1])
+        sha, source, tip, main = ('a' * 40, 'c' * 40, 'd' * 40, 'e' * 40)
+        repo = 'deer-flow/deerflow-extension-demo'
+        center = 'repos/deer-flow/deer-flow-devops'
+        base = 'deer-flow/deer-flow-devops/.github/workflows/extension-channel-release-v1.yml'
+        run = {'id': 42, 'run_attempt': 2, 'event': 'push', 'path': '.github/workflows/release.yml',
+               'head_branch': 'v0.1.0', 'head_sha': source, 'repository': {'full_name': repo},
+               'head_repository': {'full_name': repo}, 'referenced_workflows': [
+            {'path': base + '@ci-v1', 'ref': 'refs/heads/ci-v1', 'sha': sha}]}
+        env = {'GITHUB_REPOSITORY': repo, 'GITHUB_RUN_ID': '42',
+               'GITHUB_RUN_ATTEMPT': '2', 'GITHUB_EVENT_NAME': 'push', 'GITHUB_REF_NAME': 'v0.1.0',
+               'GITHUB_REF': 'refs/tags/v0.1.0', 'SOURCE_SHA': source,
+               'DEVOPS_REF': sha, 'ARTIFACT_NAME': 'release-assets-2'}
+        channel = {'name': 'ci-v1', 'protected': True, 'commit': {'sha': tip}}
+        main_branch = {'name': 'main', 'protected': True, 'commit': {'sha': main}}
+        def validate(received=run, overrides=None, responses=None):
+            endpoints = {
+                f'repos/{repo}/actions/runs/42/attempts/2': received,
+                f'repos/{repo}/git/ref/tags/v0.1.0': {'ref': 'refs/tags/v0.1.0', 'object': {'type': 'commit', 'sha': source}},
+                center + '/branches/ci-v1': channel,
+                center + '/branches/main': main_branch,
+                center + '/git/matching-refs/tags/ci-v1': [],
+                center + f'/compare/{sha}...{tip}': {'merge_base_commit': {'sha': sha}, 'status': 'ahead'},
+                center + f'/compare/{tip}...{main}': {'merge_base_commit': {'sha': tip}, 'status': 'ahead'},
+            }
+            endpoints.update(responses or {})
+            def api(command, **kwargs):
+                return json.dumps(endpoints[command[-1]])
+            with patch.dict(os.environ, {**env, **(overrides or {})}, clear=True), \
+                 patch('subprocess.check_output', side_effect=api):
+                exec(code, {})
+        validate()
+        for bad in (
+            {**run, 'run_attempt': 1}, {**run, 'event': 'pull_request'},
+            {**run, 'path': '.github/workflows/other.yml'}, {**run, 'head_branch': 'v0.2.0'},
+            {**run, 'head_sha': 'f' * 40}, {**run, 'head_repository': {'full_name': 'fork/demo'}},
+            {**run, 'repository': {'full_name': 'wrong/demo'}},
+            {**run, 'referenced_workflows': [{'path': base + '@ci-v1', 'ref': 'refs/tags/ci-v1', 'sha': sha}]},
+            {**run, 'referenced_workflows': [{'path': base + '@ci-v1', 'ref': 'refs/heads/ci-v1', 'sha': 'b' * 40}]},
+            {**run, 'referenced_workflows': []},
+        ):
+            with self.subTest(bad=bad), self.assertRaises((AssertionError, ValueError)):
+                validate(bad)
+        for bad in ({'ARTIFACT_NAME': 'release-assets-1'}, {'GITHUB_REF': 'refs/heads/main'},
+                    {'SOURCE_SHA': 'f' * 40}, {'GITHUB_EVENT_NAME': 'workflow_dispatch'}):
+            with self.subTest(bad=bad), self.assertRaises((AssertionError, ValueError)):
+                validate(overrides=bad)
+        for responses in (
+            {f'repos/{repo}/git/ref/tags/v0.1.0': {'ref': 'refs/tags/v0.1.0', 'object': {'type': 'commit', 'sha': 'f' * 40}}},
+            {f'repos/{repo}/git/ref/tags/v0.1.0': {'ref': 'refs/tags/v0.1.0', 'object': {'type': 'tree', 'sha': source}}},
+            {center + '/branches/ci-v1': {**channel, 'protected': False}},
+            {center + '/branches/main': {**main_branch, 'protected': False}},
+            {center + '/git/matching-refs/tags/ci-v1': [{'ref': 'refs/tags/ci-v1'}]},
+            {center + f'/compare/{sha}...{tip}': {'merge_base_commit': {'sha': 'f' * 40}, 'status': 'diverged'}},
+            {center + f'/compare/{tip}...{main}': {'merge_base_commit': {'sha': 'f' * 40}, 'status': 'diverged'}},
+        ):
+            with self.subTest(responses=responses), self.assertRaises((AssertionError, ValueError)):
+                validate(responses=responses)
+        # No promotion during validation, or a later fast-forward, are both safe.
+        validate(responses={center + '/branches/ci-v1': {**channel, 'commit': {'sha': sha}},
+                            center + f'/compare/{sha}...{main}': {'merge_base_commit': {'sha': sha}, 'status': 'ahead'}})
+        validate(responses={center + '/git/matching-refs/tags/ci-v1': [{'ref': 'refs/tags/ci-v1-test'}]})
+        # Annotated and lightweight tags both resolve to the same commit.
+        tag_sha = 'b' * 40
+        validate(responses={f'repos/{repo}/git/ref/tags/v0.1.0': {
+                                'ref': 'refs/tags/v0.1.0', 'object': {'type': 'tag', 'sha': tag_sha}},
+                            f'repos/{repo}/git/tags/{tag_sha}': {'object': {'type': 'commit', 'sha': source}}})
+        with self.assertRaises(ValueError):
+            validate(responses={f'repos/{repo}/git/ref/tags/v0.1.0': {
+                                    'ref': 'refs/tags/v0.1.0', 'object': {'type': 'tag', 'sha': tag_sha}},
+                                f'repos/{repo}/git/tags/{tag_sha}': {'object': {'type': 'tag', 'sha': tag_sha}}})
+
+
     def test_all_seed_manifests_render_shared_policy_with_pinned_workflows(self):
         from scripts.host_policy import read_policy
         script = (ROOT / 'scripts/seed_extension.sh').read_text()
