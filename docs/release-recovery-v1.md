@@ -2,8 +2,8 @@
 
 This is an opt-in recovery improvement to the protected channel. Do not
 promote ci-v1 or migrate existing consumers before reviewed no-publish
-tests. Existing published tags and files are never moved, deleted, or
-overwritten. PyPI Trusted Publishing remains in the repository's own
+tests. Automated recovery never moves, deletes, or overwrites published
+tags or files. Operator-led conflict handling is documented separately below. PyPI Trusted Publishing remains in the repository's own
 release.yml, and write permissions remain scoped to the publisher and GitHub
 Release jobs. The shared workflow only reads and stages verified files.
 
@@ -46,6 +46,63 @@ verify exact original assets before manual repair.
 
 See [GitHub rerun semantics](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
 and [PyPI Trusted Publishing restrictions](https://docs.pypi.org/trusted-publishers/troubleshooting/).
+
+## Manual conflict triage
+
+A conflict is a **stop condition**, not permission to replace an asset. Record
+the project/version, tag and peeled source SHA, workflow run and attempt,
+original successful artifact ID and digest, expected per-file SHA-256 values,
+and observed filenames, hashes and provenance in a release incident/PR.
+Download the original sealed wheel/sdist and inspect the actual PyPI version
+and GitHub Release. Do not guess from the version string, rerun an isolated
+publish job, rebuild the old version, or bypass provenance checks.
+
+- **PyPI bytes or provenance conflict.** Stop all automated publication.
+  First determine whether the retained artifact/evidence is wrong or an
+  incorrect distribution has already been published. If the conflict is
+  only a temporary read/API problem, restore a verified view before restarting
+  at verify-channel. PyPI does not permit replacing an uploaded distribution
+  filename, even after deletion. Never delete and re-upload under the same
+  version or change its tag. If the published release is confirmed incorrect,
+  unsafe or unusable, an authorized PyPI maintainer should assess downstream
+  impact, [yank the release](https://docs.pypi.org/project-management/yanking/)
+  when warranted, and record the reason. Yanking is a manual decision for
+  the entire version, not a file replacement or a guarantee that existing
+  pins stop installing it. Prepare a corrected version in a separately
+  reviewed release-prep PR, pass compatibility CI, then create a new version
+  tag and publish normally. If the published files are actually correct but
+  the original provenance cannot be established, do not overwrite or yank
+  them merely to make recovery green; document the incident and use a new
+  reviewed version if a complete verifiable release is required.
+- **Only a GitHub Release asset conflicts.** If PyPI's complete original pair,
+  SHA-256 and publisher provenance match the sealed artifact, leave PyPI and
+  the version tag untouched. An authorized maintainer may repair a mutable
+  GitHub Release only after independent review confirms the conflicting asset
+  is erroneous. Preserve the old asset and its observed digest as incident
+  evidence; explicitly authorize removal of that asset and upload only the
+  corresponding exact original verified file. Document the correction and
+  read back all hashes before returning to verify-channel. Never use an
+  automatic overwrite flag. If the release is
+  [immutable](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
+  or policy prohibits modification, do not bypass protection: document the
+  discrepancy in release notes and use a new reviewed release version if
+  corrected downloadable assets are required. A verified, correct PyPI release
+  need not be yanked for a GitHub-only discrepancy.
+- **No conflicting bytes; some files are missing.** With the original
+  successful artifact still available, the tag unchanged, and all existing
+  files and provenance verified, use the normal verify-channel rerun. Upload
+  only missing files; nothing already published is overwritten, and no new
+  version or tag is needed. If the original artifact cannot be recovered or
+  another invariant is unverifiable, stop rather than guess.
+
+A manual repair does not imply the previous workflow succeeded. Record the
+operator decision and final PyPI/GitHub read-back in the incident, and only
+report a successful recovery after the terminal release check passes. If
+incorrect published bytes may have reached users, notify them through the
+normal project release/security communication process.
+
+See [PyPI's filename reuse policy](https://docs.pypi.org/publishing/troubleshooting/)
+and [GitHub Release management](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository).
 
 ## Evidence and rollout
 
