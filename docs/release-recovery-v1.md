@@ -55,6 +55,17 @@ release-assets-1 artifact 18303789764 (ZIP SHA-256
 attempt 2 downloaded and verified exactly the original artifact; actual PyPI
 wheel/sdist SHA-256, verified publisher certificate claims (including commit,
 tag and run), and GitHub Release asset digests matched. The plan returned no
-missing files and performed no publication. This verifies recovery decisions,
-not live GitHub Actions rerun scheduling or PyPI partial publication. The
-remaining pre-promotion gate is a real no-write Actions job-rerun experiment.
+missing files and performed no publication. This verifies recovery decisions, not an actual partial PyPI publication.
+
+Real GitHub Actions selective rerun rehearsal: [run 52906477534, attempt 2](https://github.com/deer-flow/deer-flow-devops/actions/runs/52906477534/attempts/2)
+on draft PR #81 at 603268e. Attempt 1 deliberately failed verify-channel
+job 163793474293 after fixture-assets succeeded. Re-ran only that job.
+Attempt 2 succeeded, including recovery-readback job 163793836852; the API
+listed exactly one retained artifact, release-recovery-fixture-1, with
+SHA256 052534208f83abd3f278e60d91872d7af142efbf245fa9d6e519821f67c78a41.
+The script verified the downloaded ZIP digest and simulated a partial PyPI
+state, staged only the missing sdist, and verified the no-upload decision
+for a complete publication. No publishing credentials or writes. The
+rehearsal is now a manual workflow_dispatch only, so normal PRs do not incur
+intentional failures or extra runs. Actual partial publication and promoted
+reusable workflow in a consumer remain acceptance tests before broad rollout.

@@ -1,16 +1,11 @@
 name: Release recovery rerun rehearsal (no publishing)
 on:
   workflow_dispatch:
-  pull_request:
-    branches: [main]
-    paths:
-      - .github/workflows/release-recovery-rerun-pilot.yml
 permissions:
   contents: read
   actions: read
 jobs:
   fixture-assets:
-    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'zhfeng/release-recovery-v1'
     runs-on: ubuntu-latest
     outputs:
       artifact_name: ${{ steps.fixture.outputs.name }}
