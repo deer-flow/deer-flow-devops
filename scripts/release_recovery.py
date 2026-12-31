@@ -169,7 +169,7 @@ def _cert_text(cert, oid):
     require(start + length == len(raw), "invalid Fulcio claim length")
     return raw[start:].decode("utf-8")
 
-def verify_provenance(data, filename, digest, repository, tag, source, run_id, attempt):
+def verify_provenance(data, filename, digest, repository, tag, source, run_id, asset_attempt, attempt):
     from cryptography import x509
     bundles = data.get("attestation_bundles")
     require(data.get("version") == 1 and isinstance(bundles,list) and bundles, "missing PyPI provenance")
@@ -189,7 +189,7 @@ def verify_provenance(data, filename, digest, repository, tag, source, run_id, a
                 require(all(_cert_text(cert,oid)==value for oid,value in claims.items()), "attested release identity differs")
                 run_uri = _cert_text(cert,"21")
                 require(run_uri.startswith(invocation) and re.fullmatch(r"[1-9][0-9]*",run_uri[len(invocation):]) is not None
-                        and int(run_uri[len(invocation):]) <= attempt, "attested release run differs")
+                        and asset_attempt <= int(run_uri[len(invocation):]) <= attempt, "attested release run or asset attempt differs")
                 return
             except (KeyError,TypeError,ValueError,AttributeError,x509.ExtensionNotFound):
                 continue
@@ -213,7 +213,7 @@ def execute(args):
         require(canonicalize_name(data["info"]["name"])==canonicalize_name(package) and Version(data["info"]["version"])==Version(version), "PyPI version identity differs")
     def attest(filename,digest):
         provenance = get_json(f"{root}/integrity/{quote(package,safe='')}/{quote(version,safe='')}/{quote(filename,safe='')}/provenance")
-        verify_provenance(provenance,filename,digest,repo,tag,source,run_id,attempt)
+        verify_provenance(provenance,filename,digest,repo,tag,source,run_id,args.asset_attempt,attempt)
     missing = pypi_missing(expected,data,attest)
     # The GitHub Release should never precede complete PyPI publication.
     release = get_json(f"https://api.github.com/repos/{repo}/releases/tags/{quote(tag,safe='')}",token=os.environ.get("GH_TOKEN"),absent_ok=True)

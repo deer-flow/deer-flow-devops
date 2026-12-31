@@ -17,11 +17,20 @@ unverified rebuilt bytes, expired artifact, changed tag, or divergent
 channel is accepted. Fresh recovery planning must run in each retry attempt.
 The central read-only planner checks published PyPI filenames, SHA-256 and
 PyPI-provided verified provenance (repository, tag, source commit, workflow
-and same run). It stages only missing filenames. Existing conflicting or
+and same run). Every existing file must have a verified attestation from an
+attempt no earlier than the selected asset build and no later than the
+current attempt (`asset_attempt <= attested_attempt <= current_attempt`).
+A full rebuild after partial publication must not reuse a file attested to
+an older build, even if its bytes match; a selective retry can complete the
+original immutable pair across attempts. It stages only missing filenames. Existing conflicting or
 unverifiable files stop recovery. A separate central GitHub Release planning
 phase rechecks that PyPI has the complete original pair, then stages only
 missing GitHub assets; final read-back requires both registries to contain
-the exact original pair. No skip-existing or clobber options.
+the exact original pair. Before creating a GitHub Release after a tag lookup
+returned 404, the caller uses its existing write-scoped token to enumerate
+all releases, including drafts. A release or draft with the same tag, or an
+unsuccessful or malformed lookup, requires manual investigation. The shared
+planner remains read-only. No skip-existing or clobber options.
 
 ## Maintainer procedure
 

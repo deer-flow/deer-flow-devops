@@ -201,8 +201,28 @@ jobs:
           ACTION: ${{ needs.github-plan.outputs.action }}
           UPLOAD: ${{ needs.github-plan.outputs.needs_upload }}
         run: |
+          set -euo pipefail
           case "$ACTION:$UPLOAD" in
-            create:true) gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes ;;
+            create:true)
+              # The read-only tag lookup cannot establish draft absence. Use
+              # the caller's contents:write token and every release-list page
+              # immediately before creating, and stop on any ambiguity.
+              if ! gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | python3 -c '
+          import json, os, sys
+          pages = json.load(sys.stdin)
+          if not isinstance(pages, list) or not pages or any(not isinstance(page, list) for page in pages):
+              sys.exit("Cannot establish release draft absence; investigate manually")
+          for page in pages:
+              for release in page:
+                  if not isinstance(release, dict) or not isinstance(release.get("tag_name"), str) or not release["tag_name"] or type(release.get("draft")) is not bool:
+                      sys.exit("Malformed release list; investigate manually")
+                  if release["tag_name"] == os.environ["GITHUB_REF_NAME"]:
+                      sys.exit("Release or pending draft already exists for this tag; investigate manually")
+          '; then
+                echo "::error::Cannot safely create GitHub Release; investigate draft or lookup failure"
+                exit 1
+              fi
+              gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes ;;
             upload:true) gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" ;;
             none:false) echo "Existing release assets verified" ;;
             *) exit 1 ;;
