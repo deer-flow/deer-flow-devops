@@ -1,0 +1,73 @@
+name: Read-only release recovery planner v1
+on:
+  workflow_call:
+    inputs:
+      phase:
+        type: string
+        required: true
+      devops_ref:
+        type: string
+        required: true
+      source_sha:
+        type: string
+        required: true
+      asset_attempt:
+        type: string
+        required: true
+    outputs:
+      action:
+        value: ${{ jobs.plan.outputs.action }}
+      needs_upload:
+        value: ${{ jobs.plan.outputs.needs_upload }}
+      artifact_name:
+        value: ${{ jobs.plan.outputs.artifact_name }}
+      attempt:
+        value: ${{ jobs.plan.outputs.attempt }}
+permissions:
+  contents: read
+  actions: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      needs_upload: ${{ steps.plan.outputs.needs_upload }}
+      artifact_name: ${{ steps.plan.outputs.artifact_name }}
+      attempt: ${{ steps.plan.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: version-tools
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install pinned read-only metadata parsers
+        run: python3 -m pip install packaging==26.2 cryptography==50.0.0
+      - name: Verify immutable shared workflow and plan missing files
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CENTER_REPO: ${{ job.workflow_repository }}
+          CENTER_REF: ${{ job.workflow_ref }}
+          CENTER_SHA: ${{ job.workflow_sha }}
+          DEVOPS_REF: ${{ inputs.devops_ref }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          ASSET_ATTEMPT: ${{ inputs.asset_attempt }}
+          PHASE: ${{ inputs.phase }}
+        run: |
+          test "$CENTER_REPO" = deer-flow/deer-flow-devops
+          test "$CENTER_REF" = deer-flow/deer-flow-devops/.github/workflows/extension-channel-recovery-v1.yml@refs/heads/ci-v1
+          test "$CENTER_SHA" = "$DEVOPS_REF"
+          test "$(git -C version-tools rev-parse HEAD)" = "$CENTER_SHA"
+          python3 version-tools/scripts/release_recovery.py --download-original --assets original-dist --output missing-dist --phase "$PHASE" --source-sha "$SOURCE_SHA" --asset-attempt "$ASSET_ATTEMPT"
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=recovery-$PHASE-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.plan.outputs.needs_upload == 'true'
+        with:
+          name: ${{ steps.plan.outputs.artifact_name }}
+          path: missing-dist/*
+          if-no-files-found: error

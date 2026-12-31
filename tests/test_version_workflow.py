@@ -206,10 +206,10 @@ class VersionWorkflowTest(unittest.TestCase):
         ci = (ROOT / 'template/extension-ci-channel-v1.yml').read_text()
         release = (ROOT / 'template/extension-release-channel-v1.yml').read_text()
         for caller, file in ((ci, 'extension-channel-ci-v1.yml'), (release, 'extension-channel-release-v1.yml')):
-            self.assertEqual(caller.count('uses: deer-flow/deer-flow-devops/'), 1)
+            self.assertEqual(caller.count('uses: deer-flow/deer-flow-devops/'), 1 if caller == ci else 4)
             self.assertIn(f'{file}@ci-v1', caller)
             self.assertNotIn('PINNED_DEVOPS_COMMIT', caller)
-        for file in ('extension-channel-ci-v1.yml', 'extension-channel-release-v1.yml'):
+        for file in ('extension-channel-ci-v1.yml', 'extension-channel-release-v1.yml', 'extension-channel-recovery-v1.yml'):
             workflow = (ROOT / '.github/workflows' / file).read_text()
             self.assertIn('job.workflow_sha', workflow)
             self.assertIn('job.workflow_repository', workflow)
@@ -231,7 +231,7 @@ class VersionWorkflowTest(unittest.TestCase):
         import json
         from unittest.mock import patch
         template = (ROOT / 'template/extension-release-channel-v1.yml').read_text()
-        verify = template.split('  verify-channel:\n', 1)[1].split('  publish:', 1)[0]
+        verify = template.split('  verify-channel:\n', 1)[1].split('  publish-plan:', 1)[0]
         self.assertIn('actions: read', verify)
         self.assertNotIn('id-token: write', verify)
         publish = template.split('  publish:\n', 1)[1].split('  github-release:', 1)[0]
@@ -248,12 +248,19 @@ class VersionWorkflowTest(unittest.TestCase):
         env = {'GITHUB_REPOSITORY': repo, 'GITHUB_RUN_ID': '42',
                'GITHUB_RUN_ATTEMPT': '2', 'GITHUB_EVENT_NAME': 'push', 'GITHUB_REF_NAME': 'v0.1.0',
                'GITHUB_REF': 'refs/tags/v0.1.0', 'SOURCE_SHA': source,
-               'DEVOPS_REF': sha, 'ARTIFACT_NAME': 'release-assets-2'}
+               'DEVOPS_REF': sha, 'ARTIFACT_NAME': 'release-assets-2', 'GITHUB_OUTPUT': os.devnull}
         channel = {'name': 'ci-v1', 'protected': True, 'commit': {'sha': tip}}
         main_branch = {'name': 'main', 'protected': True, 'commit': {'sha': main}}
         def validate(received=run, overrides=None, responses=None):
             endpoints = {
                 f'repos/{repo}/actions/runs/42/attempts/2': received,
+                f'repos/{repo}/actions/runs/42/attempts/2/jobs?per_page=100': {
+                    'total_count':2,'jobs':[{'name':name,'conclusion':'success'} for name in
+                        ('release-assets / release-assets','release-assets / validation-status')]},
+                f'repos/{repo}/actions/runs/42/attempts/1': {**received,'run_attempt':1},
+                f'repos/{repo}/actions/runs/42/attempts/1/jobs?per_page=100': {
+                    'total_count':2,'jobs':[{'name':name,'conclusion':'success'} for name in
+                        ('release-assets / release-assets','release-assets / validation-status')]},
                 f'repos/{repo}/git/ref/tags/v0.1.0': {'ref': 'refs/tags/v0.1.0', 'object': {'type': 'commit', 'sha': source}},
                 center + '/branches/ci-v1': channel,
                 center + '/branches/main': main_branch,
@@ -279,7 +286,8 @@ class VersionWorkflowTest(unittest.TestCase):
         ):
             with self.subTest(bad=bad), self.assertRaises((AssertionError, ValueError)):
                 validate(bad)
-        for bad in ({'ARTIFACT_NAME': 'release-assets-1'}, {'GITHUB_REF': 'refs/heads/main'},
+        validate(overrides={'ARTIFACT_NAME':'release-assets-1'})
+        for bad in ({'ARTIFACT_NAME': 'release-assets-3'}, {'ARTIFACT_NAME':'release-assets-0'}, {'GITHUB_REF': 'refs/heads/main'},
                     {'SOURCE_SHA': 'f' * 40}, {'GITHUB_EVENT_NAME': 'workflow_dispatch'}):
             with self.subTest(bad=bad), self.assertRaises((AssertionError, ValueError)):
                 validate(overrides=bad)
@@ -294,6 +302,11 @@ class VersionWorkflowTest(unittest.TestCase):
         ):
             with self.subTest(responses=responses), self.assertRaises((AssertionError, ValueError)):
                 validate(responses=responses)
+        with self.assertRaises(ValueError):
+            validate(overrides={'ARTIFACT_NAME':'release-assets-1'},responses={
+                f'repos/{repo}/actions/runs/42/attempts/1/jobs?per_page=100':{
+                    'total_count':2,'jobs':[{'name':'release-assets / release-assets','conclusion':'success'},
+                    {'name':'release-assets / validation-status','conclusion':'failure'}]}})
         # No promotion during validation, or a later fast-forward, are both safe.
         validate(responses={center + '/branches/ci-v1': {**channel, 'commit': {'sha': sha}},
                             center + f'/compare/{sha}...{main}': {'merge_base_commit': {'sha': sha}, 'status': 'ahead'}})
