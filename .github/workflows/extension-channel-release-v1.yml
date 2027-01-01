@@ -125,7 +125,7 @@ jobs:
 
   release-assets:
     outputs:
-      artifact_name: release-assets-${{ github.run_attempt }}
+      artifact_name: ${{ steps.asset-name.outputs.name }}
     needs: [prepare, fallback]
     if: >-
       !cancelled() && needs.prepare.result == 'success' &&
@@ -190,6 +190,9 @@ jobs:
           name: release-assets-${{ github.run_attempt }}
           path: dist/*
           if-no-files-found: error
+      - name: Record the original sealed asset attempt
+        id: asset-name
+        run: echo "name=release-assets-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   validation-status:
     needs: [prepare, release-assets]

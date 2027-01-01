@@ -16,7 +16,10 @@ Consumers migrate once to the two opt-in channel templates:
   actual run-attempt workflow metadata and checks the source repo/tag SHA,
   protected main and ci-v1 branch indicators, live release tag commit (including
   annotated tags), absence of any same-name tag,
-  ancestry, and exact artifact attempt before enabling publication. No secrets are inherited.
+  ancestry, and exact original successful artifact attempt before enabling publication. No secrets are inherited.
+  The proposed recovery-capable caller invokes the read-only recovery planner
+  in three phases (publish, GitHub release, final readback). It never carries
+  stale upload authorization into a new attempt. See [release recovery v1](release-recovery-v1.md).
   The shared workflow never publishes.
 
 Nested workflow calls use relative paths, so every job in one top-level
@@ -31,10 +34,12 @@ actual GitHub run's `referenced_workflows` entry for protected `ci-v1` and
 the nested version/candidate jobs at the **same actual SHA** as release
 validation. It also verifies exact source tree, host policy, attempts, job
 success, wheel and sdist hashes. A new promotion or rollback commit makes
-old receipts ineligible; only a fresh verified candidate, not an unchecked
+old candidate receipts ineligible; only a fresh verified candidate, not an unchecked
 rebuild, can then be published. Legacy SHA-pinned callers remain compatible
-and do not opt in by accident. Partial reruns may retain the original
-referenced workflow; always use a whole-run retry when regenerating artifacts.
+and do not opt in by accident. The recovery-capable caller may reuse the
+same run's immutable successful sealed release artifact and exact original
+CI revision, not a candidate from another attempt or a changed channel.
+Always use a whole-run retry when regenerating artifacts before any publication.
 
 ## Activation and promotion (maintainer controlled)
 
@@ -88,10 +93,10 @@ after review, no-publish real Actions results, and explicit maintainer approval.
    release jobs and block publication through the release environment until
    reviewed remediation is active.
    If a release is cancelled or fails after PyPI upload, first check actual
-   PyPI version/artifact hashes; do not rerun blindly. Recover only a missing
-   GitHub Release from the verified original attempt if PyPI already has the
-   exact assets. If nothing reached PyPI, retry the whole workflow rather
-   than mixing partial reruns or attempt-specific artifacts.
+   PyPI version/artifact hashes; do not rerun blindly. For a recovery-capable
+   caller, rerun the verify-channel job and its dependents, not the individual
+   publisher. See the [specific failure runbook](release-recovery-v1.md).
+   Old release.yml tags cannot retrospectively gain recovery support.
 6. A breaking caller contract or new publishing authority requires a separate
    major channel and explicit migration review. Keep the existing migration
    utility for one-time adoption or major changes rather than mass updates.

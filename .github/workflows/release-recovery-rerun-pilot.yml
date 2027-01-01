@@ -1,0 +1,85 @@
+name: Release recovery rerun rehearsal (no publishing)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  fixture-assets:
+    runs-on: ubuntu-latest
+    outputs:
+      artifact_name: ${{ steps.fixture.outputs.name }}
+    steps:
+      - name: Make inert sample distributions
+        id: fixture
+        run: |
+          mkdir -p fixture
+          printf 'synthetic wheel\n' > fixture/deerflow_extension_demo-0.1.0-py3-none-any.whl
+          printf 'synthetic source\n' > fixture/deerflow_extension_demo-0.1.0.tar.gz
+          echo "name=release-recovery-fixture-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.fixture.outputs.name }}
+          path: fixture/*
+          if-no-files-found: error
+  verify-channel:
+    needs: fixture-assets
+    runs-on: ubuntu-latest
+    outputs:
+      attempt: ${{ steps.verify.outputs.attempt }}
+    steps:
+      - name: Inject exactly one transient failure
+        id: verify
+        env:
+          ARTIFACT_NAME: ${{ needs.fixture-assets.outputs.artifact_name }}
+        run: |
+          test "$ARTIFACT_NAME" = release-recovery-fixture-1
+          if [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
+            echo "::notice::Intentional test failure; re-run just verify-channel."
+            exit 1
+          fi
+          test "$GITHUB_RUN_ATTEMPT" = 2
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+  recovery-readback:
+    needs: [fixture-assets, verify-channel]
+    if: ${{ !cancelled() && needs.fixture-assets.result == 'success' && needs.verify-channel.result == 'success' && needs.verify-channel.outputs.attempt == format('{0}',github.run_attempt) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - run: python3 -m pip install packaging==26.2 cryptography==50.0.0
+      - name: Prove retained artifact and recover only missing fixture files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: ${{ needs.fixture-assets.outputs.artifact_name }}
+        run: |
+          test "$GITHUB_RUN_ATTEMPT" = 2
+          test "$ARTIFACT_NAME" = release-recovery-fixture-1
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from scripts.release_candidate import github,pages
+          from scripts.release_recovery import extract_release_zip,asset_hashes,pypi_missing,github_missing,stage
+          repo=os.environ["GITHUB_REPOSITORY"]; run=int(os.environ["GITHUB_RUN_ID"])
+          name=os.environ["ARTIFACT_NAME"]
+          rows=[x for x in pages(f"repos/{repo}/actions/runs/{run}/artifacts?name={name}","artifacts") if x["name"]==name]
+          assert len(rows)==1 and rows[0]["workflow_run"]["id"]==run and not rows[0]["expired"]
+          a=rows[0]
+          extract_release_zip(github(f"repos/{repo}/actions/artifacts/{a['id']}/zip",binary=True),a["digest"],Path("original"))
+          expected=asset_hashes(Path("original"),"deer-flow/deerflow-extension-demo","v0.1.0")
+          wheel=next(n for n in expected if n.endswith(".whl"))
+          sdist=next(n for n in expected if n.endswith(".tar.gz"))
+          pypi=[{"filename":wheel,"digests":{"sha256":expected[wheel]},"yanked":False}]
+          missing=pypi_missing(expected,{"urls":pypi},lambda n,d:None)
+          assert missing==[sdist]
+          stage(Path("original"),Path("missing"),missing,expected)
+          assert [p.name for p in Path("missing").iterdir()]==[sdist]
+          full=[{"filename":n,"digests":{"sha256":d},"yanked":False} for n,d in expected.items()]
+          assert pypi_missing(expected,{"urls":full},lambda n,d:None)==[]
+          assert github_missing(expected,None,"v0.1.0")==("create",sorted(expected))
+          print("Recovered attempt-1 artifact by exact digest on attempt 2; no publish call.")
+          PY
