@@ -4,8 +4,7 @@ This is an opt-in recovery improvement to the protected channel. Do not
 promote ci-v1 or migrate existing consumers before reviewed no-publish
 tests. Automated recovery never moves, deletes, or overwrites published
 tags or files. Operator-led conflict handling is documented separately below. PyPI Trusted Publishing remains in the repository's own
-release.yml, and write permissions remain scoped to the publisher and GitHub
-Release jobs. The shared workflow only reads and stages verified files.
+release.yml, and write permissions remain scoped: the publisher has OIDC + contents:read; a separate caller-side draft-visibility guard and the GitHub Release job have contents:write but no OIDC. The guard itself only reads. The shared workflow only reads and stages verified files.
 
 ## Recovery contract
 
@@ -26,11 +25,27 @@ original immutable pair across attempts. It stages only missing filenames. Exist
 unverifiable files stop recovery. A separate central GitHub Release planning
 phase rechecks that PyPI has the complete original pair, then stages only
 missing GitHub assets; final read-back requires both registries to contain
-the exact original pair. Before creating a GitHub Release after a tag lookup
-returned 404, the caller uses its existing write-scoped token to enumerate
-all releases, including drafts. A release or draft with the same tag, or an
-unsuccessful or malformed lookup, requires manual investigation. The shared
-planner remains read-only. No skip-existing or clobber options.
+the exact original pair. Before the PyPI publisher can run, a separate
+caller-side guard enumerates every GitHub release page with draft visibility.
+A same-tag draft, duplicate, malformed or failed lookup is a stop condition;
+a published release is accepted only if PyPI already contains the full pair.
+The guard must be successful in the current attempt, and its observation may
+be at most 15 minutes old when the PyPI job reaches upload (including any
+environment approval delay); otherwise rerun verify-channel. Before GitHub
+Release creation or repair, the caller checks the release list again,
+requiring absence for creation and exactly one non-draft release for repair
+or a no-op. The read-only planner independently resolves the live tag after
+reading both registries in every phase; the caller checks it again before
+each publication. The terminal phase prints failed/skipped jobs before checking
+the verification attempt. No shared write or OIDC permission is introduced.
+No skip-existing or clobber options.
+
+Checks narrow but cannot eliminate the time-of-check/time-of-write window
+across two independent services. Protect version tags against moves/deletion
+and avoid concurrent manual release mutations while a run is active; if a tag
+changes after a check, final read-back fails, but cannot undo an already public
+file. A stale pre-upload guard stops without upload; restart at verify-channel,
+not an isolated publisher.
 
 ## Maintainer procedure
 
@@ -38,7 +53,7 @@ planner remains read-only. No skip-existing or clobber options.
 |---|---|---|
 | prepare, candidate compatibility or release-assets before any upload | Re-run all jobs | Fresh same-attempt validation; do not rebuild if any file reached PyPI. |
 | verify-channel, recovery plan, publish, GitHub Release or terminal check after release-assets succeeded | Re-run **verify-channel** job (and dependents) | Reuses its original immutable artifact, recomputes PyPI and GitHub plan for the new attempt. |
-| Attempt to rerun only publish or GitHub Release | Not supported; return to verify-channel | Old plan attempt is rejected; no writes. |
+| Attempt to rerun only publish or GitHub Release, or pre-upload draft guard became stale | Not supported; return to verify-channel | Old plan attempt is rejected; no writes. |
 | PyPI already contains one exact file | Re-run verify-channel | Only missing verified dist is staged; existing file must match trusted provenance. |
 | PyPI both exact, GitHub Release missing/partial | Re-run verify-channel | Do not upload PyPI again; create missing release or upload only missing files. |
 | Conflicting bytes, missing provenance, an existing draft GitHub Release, moved tag, expired artifact, dependency/revision mismatch, permission/API failure | Stop. Investigate manually | No arbitrary skip, no tag rewrite, no guessing. For irrecoverable artifacts, prepare a separately reviewed new release version. |

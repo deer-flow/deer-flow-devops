@@ -130,6 +130,8 @@ class RecoveryTests(unittest.TestCase):
                     "urls": [row(WHEEL, expected[WHEEL])]}
             github_release = None
             def api(url, **kwargs):
+                if "/git/ref/tags/" in url:
+                    return {"ref": f"refs/tags/{TAG}", "object": {"type": "commit", "sha": SOURCE}}
                 if url.endswith("/json"):
                     return pypi
                 if url.endswith("/provenance"):
@@ -204,3 +206,121 @@ class RecoveryTests(unittest.TestCase):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/terraform-check.yml").read_text()
         install = next(line for line in workflow.splitlines() if "pip install" in line)
         self.assertIn("cryptography==50.0.0", install)
+
+    def test_caller_gates_pypi_upload_on_draft_visibility(self):
+        template = (Path(__file__).resolve().parents[1] / 'template/extension-release-channel-v1.yml').read_text()
+        self.assertIn('  publish-guard:\n', template)
+        guard = template.split('  publish-guard:\n',1)[1].split('  publish:\n',1)[0]
+        publisher = template.split('  publish:\n',1)[1].split('  github-plan:\n',1)[0]
+        self.assertIn('contents: write', guard)
+        self.assertNotIn('id-token: write', guard)
+        self.assertNotIn('contents: write', publisher)
+        self.assertIn("needs.publish-guard.result == 'success'", publisher)
+        self.assertIn("needs.publish-guard.outputs.attempt == format('{0}', github.run_attempt)", publisher)
+        code = textwrap.dedent(guard.split('        run: |\n',1)[1])
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / 'out'
+            env = {'GITHUB_REPOSITORY': REPO, 'GITHUB_REF_NAME': TAG, 'GITHUB_RUN_ATTEMPT':'2',
+                   'GITHUB_OUTPUT': str(output), 'ACTION':'upload', 'UPLOAD':'true'}
+            for pages in ([[{'tag_name':TAG,'draft':True}]], [[{'tag_name':TAG,'draft':False}]],
+                          [[{'tag_name':'v0.0.9','draft':False}], [{'tag_name':TAG,'draft':True}]], [],
+                          [[{'tag_name':TAG}]]):
+                with self.subTest(pages=pages), patch.dict(os.environ,env,clear=True), \
+                        patch('subprocess.check_output',return_value=json.dumps(pages)):
+                    with self.assertRaises(ValueError): exec(code,{})
+                    self.assertFalse(output.exists())
+            with patch.dict(os.environ,env,clear=True), patch('subprocess.check_output',return_value='[[]]'):
+                exec(code,{})
+                self.assertRegex(output.read_text(),r'^attempt=2\nchecked_at=[1-9][0-9]*\n$')
+            output.unlink()
+            # The same gate applies after PyPI completion: a published release
+            # can be recovered, but a draft must still halt the workflow.
+            with patch.dict(os.environ,{**env,'ACTION':'none','UPLOAD':'false'},clear=True), \
+                    patch('subprocess.check_output',return_value=json.dumps([[{'tag_name':TAG,'draft':False}]])):
+                exec(code,{})
+                self.assertRegex(output.read_text(),r'^attempt=2\nchecked_at=[1-9][0-9]*\n$')
+
+    def test_planner_requires_live_source_at_final_readback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); assets=root/'dist'; assets.mkdir()
+            (assets/WHEEL).write_bytes(b'wheel'); (assets/SDIST).write_bytes(b'sdist')
+            hashes=recovery.asset_hashes(assets,REPO,TAG)
+            pypi={'info':{'name':REPO.split('/')[1],'version':TAG[1:]},'urls':[row(k,v) for k,v in hashes.items()]}
+            release={'tag_name':TAG,'draft':False,'assets':[github_asset(k,v) for k,v in hashes.items()]}
+            env={'GITHUB_REPOSITORY':REPO,'GITHUB_REF_NAME':TAG,'GITHUB_RUN_ID':str(RUN),'GITHUB_RUN_ATTEMPT':'2',
+                 'GITHUB_EVENT_NAME':'push','GITHUB_REF':f'refs/tags/{TAG}','GITHUB_OUTPUT':str(root/'out')}
+            calls=[]
+            def api(url, **kwargs):
+                calls.append(url)
+                if '/git/ref/tags/' in url: return {'ref':f'refs/tags/{TAG}','object':{'type':'commit','sha':'b'*40}}
+                if url.endswith('/json'): return pypi
+                if url.endswith('/provenance'):
+                    name=WHEEL if WHEEL in url else SDIST
+                    return self.provenance_fixture(filename=name,digest=hashes[name])
+                return release
+            args=argparse.Namespace(source_sha=SOURCE,assets=assets,download_original=False,asset_attempt=1,phase='verify',output=root/'staged')
+            with patch.dict(os.environ,env,clear=True),patch.object(recovery,'get_json',side_effect=api):
+                with self.assertRaisesRegex(ValueError,'tag moved'): recovery.execute(args)
+            self.assertFalse((root/'out').exists())
+            self.assertTrue('/git/ref/tags/' in calls[-1])
+
+    def test_terminal_failure_prints_job_details_before_missing_attempt(self):
+        template=(Path(__file__).resolve().parents[1]/'template/extension-release-channel-v1.yml').read_text()
+        status=template.split('  release-status:\n',1)[1]
+        code=textwrap.dedent(status.split('        run: |\n',1)[1])
+        env={**os.environ,'CHANNEL':'success','ASSETS':'success','PLAN':'success','PUBLISH':'failure',
+             'GUARD':'success','GITHUB_PLAN':'skipped','GITHUB_RELEASE':'skipped','VERIFY':'skipped',
+             'VERIFIED_ATTEMPT':'','GITHUB_RUN_ATTEMPT':'2'}
+        result=subprocess.run(['bash','-e','-c',code],env=env,capture_output=True,text=True)
+        self.assertNotEqual(result.returncode,0);self.assertIn('publish=failure',result.stdout)
+        green={**env,'PUBLISH':'success','GITHUB_PLAN':'success','GITHUB_RELEASE':'success','VERIFY':'success'}
+        for value in ('','1'):
+            result=subprocess.run(['bash','-e','-c',code],env={**green,'VERIFIED_ATTEMPT':value},capture_output=True,text=True)
+            self.assertNotEqual(result.returncode,0);self.assertIn('attempt',result.stdout.lower())
+        self.assertEqual(subprocess.run(['bash','-e','-c',code],env={**green,'VERIFIED_ATTEMPT':'2'}).returncode,0)
+
+    def test_github_repair_never_uploads_to_new_draft_or_missing_release(self):
+        template=(Path(__file__).resolve().parents[1]/'template/extension-release-channel-v1.yml').read_text()
+        block=template.split('      - name: Create or recover GitHub Release without overwriting\n',1)[1].split('\n  verify-publication:',1)[0]
+        code=textwrap.dedent(block.split('        run: |\n',1)[1])
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); fake=root/'gh'; log=root/'calls'
+            fake.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_GH_LOG"\ncase "$1" in api) printf "%s\\n" "$FAKE_GH_RESPONSE";; release) exit 0;; *) exit 9;; esac\n')
+            fake.chmod(0o755)
+            env={**os.environ,'PATH':str(root)+os.pathsep+os.environ['PATH'],'GITHUB_REPOSITORY':REPO,'GITHUB_REF_NAME':TAG,
+                 'FAKE_GH_LOG':str(log),'GH_TOKEN':'synthetic','ACTION':'upload','UPLOAD':'true'}
+            for pages in ([[{'tag_name':TAG,'draft':True}]], [[]], [[{'tag_name':TAG,'draft':False},{'tag_name':TAG,'draft':True}]]):
+                log.write_text('')
+                proc=subprocess.run(['bash','-e','-o','pipefail','-c',code],cwd=root,env={**env,'FAKE_GH_RESPONSE':json.dumps(pages)},capture_output=True,text=True)
+                self.assertNotEqual(proc.returncode,0);self.assertNotIn('release upload',log.read_text())
+            proc=subprocess.run(['bash','-e','-o','pipefail','-c',code],cwd=root,env={**env,'FAKE_GH_RESPONSE':json.dumps([[{'tag_name':TAG,'draft':False}]])},capture_output=True,text=True)
+            self.assertEqual(proc.returncode,0,proc.stderr);self.assertIn('release upload',log.read_text())
+
+    def test_actual_write_jobs_recheck_lightweight_annotated_and_moved_tag(self):
+        template=(Path(__file__).resolve().parents[1]/'template/extension-release-channel-v1.yml').read_text()
+        for target in ('PyPI upload','GitHub Release write'):
+            block=template.split('      - name: Recheck live tag before '+target+'\n',1)[1].split('\n      - name:',1)[0]
+            code=textwrap.dedent(block.split('        run: |\n',1)[1])
+            env={'GITHUB_REPOSITORY':REPO,'GITHUB_REF_NAME':TAG,'SOURCE_SHA':SOURCE,'UPLOAD':'false'}
+            tagsha='c'*40
+            for obj, next_obj, should_pass in (({'type':'commit','sha':SOURCE},None,True),
+              ({'type':'commit','sha':'b'*40},None,False),({'type':'tag','sha':tagsha},{'type':'commit','sha':SOURCE},True),
+              ({'type':'tag','sha':tagsha},{'type':'tag','sha':tagsha},False)):
+                def api(argv, **_):
+                    endpoint=argv[-1]
+                    return json.dumps({'ref':f'refs/tags/{TAG}','object':obj} if '/ref/tags/' in endpoint else {'object':next_obj})
+                with self.subTest(target=target,obj=obj,next_obj=next_obj),patch.dict(os.environ,env,clear=True),patch('subprocess.check_output',side_effect=api):
+                    if should_pass: exec(code,{})
+                    else:
+                        with self.assertRaises(ValueError): exec(code,{})
+
+    def test_pypi_guard_freshness_blocks_delayed_environment_approval(self):
+        template=(Path(__file__).resolve().parents[1]/'template/extension-release-channel-v1.yml').read_text()
+        block=template.split('      - name: Recheck live tag before PyPI upload\n',1)[1].split('\n      - name:',1)[0]
+        code=textwrap.dedent(block.split('        run: |\n',1)[1])
+        env={'GITHUB_REPOSITORY':REPO,'GITHUB_REF_NAME':TAG,'SOURCE_SHA':SOURCE,'UPLOAD':'true'}
+        valid=json.dumps({'ref':f'refs/tags/{TAG}','object':{'sha':SOURCE,'type':'commit'}})
+        for when in ('', 'not-a-number', '1','10001'):
+            with self.subTest(when=when),patch.dict(os.environ,{**env,'GUARD_CHECKED_AT':when},clear=True),patch('time.time',return_value=10000),patch('subprocess.check_output',return_value=valid):
+                with self.assertRaises(ValueError): exec(code,{})
+        with patch.dict(os.environ,{**env,'GUARD_CHECKED_AT':'9999'},clear=True),patch('time.time',return_value=10000),patch('subprocess.check_output',return_value=valid): exec(code,{})

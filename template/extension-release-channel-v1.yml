@@ -145,13 +145,60 @@ jobs:
       source_sha: ${{ needs.release-assets.outputs.source_sha }}
       asset_attempt: ${{ needs.verify-channel.outputs.asset_attempt }}
 
-  publish:
+  publish-guard:
     needs: [release-assets, verify-channel, publish-plan]
-    if: ${{ !cancelled() && needs.release-assets.result == 'success' && needs.verify-channel.result == 'success' && needs.publish-plan.result == 'success' && needs.verify-channel.outputs.attempt == format('{0}', github.run_attempt) && needs.publish-plan.outputs.attempt == format('{0}', github.run_attempt) && needs.publish-plan.outputs.artifact_name == format('recovery-publish-{0}', github.run_attempt) }}
+    if: ${{ !cancelled() && needs.release-assets.result == 'success' && needs.verify-channel.result == 'success' && needs.publish-plan.result == 'success' && needs.verify-channel.outputs.attempt == format('{0}', github.run_attempt) && needs.publish-plan.outputs.attempt == format('{0}', github.run_attempt) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      attempt: ${{ steps.guard.outputs.attempt }}
+      checked_at: ${{ steps.guard.outputs.checked_at }}
+    steps:
+      - name: Check pending drafts before any PyPI publication
+        id: guard
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTION: ${{ needs.publish-plan.outputs.action }}
+          UPLOAD: ${{ needs.publish-plan.outputs.needs_upload }}
+        run: |
+          import json, os, subprocess, time
+
+          repo, tag = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_REF_NAME"]
+          decision = (os.environ["ACTION"], os.environ["UPLOAD"])
+          if decision not in (("upload", "true"), ("none", "false")):
+              raise ValueError("Invalid publication plan")
+          # The tag endpoint hides drafts. A contents:write token is needed
+          # for list visibility, but this job has no publisher/OIDC or uploads.
+          pages = json.loads(subprocess.check_output([
+              "gh", "api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"
+          ], text=True, timeout=90))
+          if not isinstance(pages, list) or not pages or any(not isinstance(page, list) for page in pages):
+              raise ValueError("Cannot establish release draft absence; investigate manually")
+          matches = []
+          for page in pages:
+              for release in page:
+                  if not isinstance(release, dict) or not isinstance(release.get("tag_name"), str) or not release["tag_name"] or type(release.get("draft")) is not bool:
+                      raise ValueError("Malformed release list; investigate manually")
+                  if release["tag_name"] == tag:
+                      matches.append(release)
+          # A published release is fine only after the full PyPI pair already
+          # exists; any same-tag draft or duplicate is a manual stop condition.
+          if (len(matches) > 1 or any(r["draft"] for r in matches)
+                  or (matches and decision == ("upload", "true"))):
+              raise ValueError("Same-tag release or draft conflicts with PyPI publication; investigate manually")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"attempt={int(os.environ['GITHUB_RUN_ATTEMPT'])}\nchecked_at={int(time.time())}\n")
+
+  publish:
+    needs: [release-assets, verify-channel, publish-plan, publish-guard]
+    if: ${{ !cancelled() && needs.release-assets.result == 'success' && needs.verify-channel.result == 'success' && needs.publish-plan.result == 'success' && needs.publish-guard.result == 'success' && needs.publish-guard.outputs.attempt == format('{0}', github.run_attempt) && needs.verify-channel.outputs.attempt == format('{0}', github.run_attempt) && needs.publish-plan.outputs.attempt == format('{0}', github.run_attempt) && needs.publish-plan.outputs.artifact_name == format('recovery-publish-{0}', github.run_attempt) }}
     runs-on: ubuntu-latest
     environment: release
     permissions:
       id-token: write
+      contents: read
     steps:
       - name: Require a current verified upload plan
         env:
@@ -164,6 +211,50 @@ jobs:
         with:
           name: ${{ needs.publish-plan.outputs.artifact_name }}
           path: dist/
+      - name: Recheck live tag before PyPI upload
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.release-assets.outputs.source_sha }}
+          GUARD_CHECKED_AT: ${{ needs.publish-guard.outputs.checked_at }}
+          UPLOAD: ${{ needs.publish-plan.outputs.needs_upload }}
+        run: |
+          import json, os, re, subprocess, time
+          from urllib.parse import quote
+
+          # A protected environment may wait for hours after the read-only
+          # draft check. Fail closed rather than reusing a stale observation.
+          if os.environ["UPLOAD"] == "true":
+              checked = os.environ.get("GUARD_CHECKED_AT", "")
+              if not re.fullmatch(r"[1-9][0-9]*", checked) or not 0 <= int(time.time()) - int(checked) <= 900:
+                  raise ValueError("Publication draft guard is missing or stale; rerun verify-channel")
+          repo, tag = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_REF_NAME"]
+          source = os.environ["SOURCE_SHA"]
+          if not re.fullmatch(r"[0-9a-f]{40}", source):
+              raise ValueError("Invalid original source revision")
+
+          def api(path):
+              return json.loads(subprocess.check_output(["gh", "api", path], text=True, timeout=30))
+
+          live = api(f"repos/{repo}/git/ref/tags/{quote(tag, safe='')}")
+          if live.get("ref") != f"refs/tags/{tag}":
+              raise ValueError("Release tag identity changed")
+          obj = live.get("object") or {}
+          seen = set()
+          for _ in range(5):
+              oid = obj.get("sha", "")
+              if not re.fullmatch(r"[0-9a-f]{40}", oid) or oid in seen:
+                  raise ValueError("Invalid or cyclic release tag")
+              seen.add(oid)
+              if obj.get("type") == "commit":
+                  if oid != source:
+                      raise ValueError("Release tag moved after validation")
+                  break
+              if obj.get("type") != "tag":
+                  raise ValueError("Release tag does not identify a commit")
+              obj = api(f"repos/{repo}/git/tags/{oid}").get("object") or {}
+          else:
+              raise ValueError("Release tag nesting limit exceeded")
       - name: Publish only missing verified distributions to PyPI
         if: needs.publish-plan.outputs.needs_upload == 'true'
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
@@ -195,6 +286,42 @@ jobs:
         with:
           name: ${{ needs.github-plan.outputs.artifact_name }}
           path: dist/
+      - name: Recheck live tag before GitHub Release write
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.release-assets.outputs.source_sha }}
+        run: |
+          import json, os, re, subprocess
+          from urllib.parse import quote
+
+          repo, tag = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_REF_NAME"]
+          source = os.environ["SOURCE_SHA"]
+          if not re.fullmatch(r"[0-9a-f]{40}", source):
+              raise ValueError("Invalid original source revision")
+
+          def api(path):
+              return json.loads(subprocess.check_output(["gh", "api", path], text=True, timeout=30))
+
+          live = api(f"repos/{repo}/git/ref/tags/{quote(tag, safe='')}")
+          if live.get("ref") != f"refs/tags/{tag}":
+              raise ValueError("Release tag identity changed")
+          obj = live.get("object") or {}
+          seen = set()
+          for _ in range(5):
+              oid = obj.get("sha", "")
+              if not re.fullmatch(r"[0-9a-f]{40}", oid) or oid in seen:
+                  raise ValueError("Invalid or cyclic release tag")
+              seen.add(oid)
+              if obj.get("type") == "commit":
+                  if oid != source:
+                      raise ValueError("Release tag moved after validation")
+                  break
+              if obj.get("type") != "tag":
+                  raise ValueError("Release tag does not identify a commit")
+              obj = api(f"repos/{repo}/git/tags/{oid}").get("object") or {}
+          else:
+              raise ValueError("Release tag nesting limit exceeded")
       - name: Create or recover GitHub Release without overwriting
         env:
           GH_TOKEN: ${{ github.token }}
@@ -202,27 +329,29 @@ jobs:
           UPLOAD: ${{ needs.github-plan.outputs.needs_upload }}
         run: |
           set -euo pipefail
-          case "$ACTION:$UPLOAD" in
-            create:true)
-              # The read-only tag lookup cannot establish draft absence. Use
-              # the caller's contents:write token and every release-list page
-              # immediately before creating, and stop on any ambiguity.
-              if ! gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | python3 -c '
+          # The planned release can change after github-plan. Confirm draft
+          # visibility for create, repair, and no-op before using any plan.
+          if ! gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | python3 -c '
           import json, os, sys
           pages = json.load(sys.stdin)
           if not isinstance(pages, list) or not pages or any(not isinstance(page, list) for page in pages):
-              sys.exit("Cannot establish release draft absence; investigate manually")
+              sys.exit("Cannot establish current release state; investigate manually")
+          matches = []
           for page in pages:
               for release in page:
                   if not isinstance(release, dict) or not isinstance(release.get("tag_name"), str) or not release["tag_name"] or type(release.get("draft")) is not bool:
                       sys.exit("Malformed release list; investigate manually")
                   if release["tag_name"] == os.environ["GITHUB_REF_NAME"]:
-                      sys.exit("Release or pending draft already exists for this tag; investigate manually")
+                      matches.append(release)
+          action = os.environ["ACTION"]
+          if (action == "create" and matches) or (action in ("upload", "none") and (len(matches) != 1 or matches[0]["draft"])) or action not in ("create", "upload", "none"):
+              sys.exit("Release state changed or contains a pending draft; investigate manually")
           '; then
-                echo "::error::Cannot safely create GitHub Release; investigate draft or lookup failure"
-                exit 1
-              fi
-              gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes ;;
+            echo "::error::Cannot safely write GitHub Release; investigate draft, state change or lookup failure"
+            exit 1
+          fi
+          case "$ACTION:$UPLOAD" in
+            create:true) gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes ;;
             upload:true) gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" ;;
             none:false) echo "Existing release assets verified" ;;
             *) exit 1 ;;
@@ -242,7 +371,7 @@ jobs:
       asset_attempt: ${{ needs.verify-channel.outputs.asset_attempt }}
 
   release-status:
-    needs: [release-assets, verify-channel, publish-plan, publish, github-plan, github-release, verify-publication]
+    needs: [release-assets, verify-channel, publish-plan, publish-guard, publish, github-plan, github-release, verify-publication]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions: {}
@@ -252,16 +381,20 @@ jobs:
           CHANNEL: ${{ needs.verify-channel.result }}
           ASSETS: ${{ needs.release-assets.result }}
           PLAN: ${{ needs.publish-plan.result }}
+          GUARD: ${{ needs.publish-guard.result }}
           PUBLISH: ${{ needs.publish.result }}
           GITHUB_PLAN: ${{ needs.github-plan.result }}
           GITHUB_RELEASE: ${{ needs.github-release.result }}
           VERIFY: ${{ needs.verify-publication.result }}
           VERIFIED_ATTEMPT: ${{ needs.verify-publication.outputs.attempt }}
         run: |
-          test "$VERIFIED_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
-          for result in "$CHANNEL" "$ASSETS" "$PLAN" "$PUBLISH" "$GITHUB_PLAN" "$GITHUB_RELEASE" "$VERIFY"; do
+          for result in "$CHANNEL" "$ASSETS" "$PLAN" "$GUARD" "$PUBLISH" "$GITHUB_PLAN" "$GITHUB_RELEASE" "$VERIFY"; do
             test "$result" = success || {
-              echo "::error::Release incomplete: channel=$CHANNEL assets=$ASSETS plan=$PLAN publish=$PUBLISH github_plan=$GITHUB_PLAN github_release=$GITHUB_RELEASE verify=$VERIFY"
+              echo "::error::Release incomplete: channel=$CHANNEL assets=$ASSETS plan=$PLAN guard=$GUARD publish=$PUBLISH github_plan=$GITHUB_PLAN github_release=$GITHUB_RELEASE verify=$VERIFY"
               exit 1
             }
           done
+          if [ "$VERIFIED_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]; then
+            echo "::error::Release verification attempt missing or stale: expected=$GITHUB_RUN_ATTEMPT observed=${VERIFIED_ATTEMPT:-missing}"
+            exit 1
+          fi

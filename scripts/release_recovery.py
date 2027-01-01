@@ -195,6 +195,28 @@ def verify_provenance(data, filename, digest, repository, tag, source, run_id, a
                 continue
     raise ValueError("No PyPI-verified attestation matches the exact release file, source, publisher and run")
 
+def require_live_source(repository, tag, source, token):
+    """Bounded annotated-tag resolution against the immutable event source."""
+    root = f"https://api.github.com/repos/{repository}/git"
+    live = get_json(f"{root}/ref/tags/{quote(tag, safe='')}", token=token)
+    require(isinstance(live, dict) and live.get("ref") == f"refs/tags/{tag}", "release tag identity changed")
+    obj = live.get("object")
+    seen = set()
+    for _ in range(5):
+        require(isinstance(obj, dict), "invalid release tag object")
+        oid = obj.get("sha", "")
+        require(isinstance(oid, str) and REF.fullmatch(oid) and oid not in seen, "invalid or cyclic release tag")
+        seen.add(oid)
+        if obj.get("type") == "commit":
+            require(oid == source, "release tag moved after validation")
+            return
+        require(obj.get("type") == "tag", "release tag does not identify a commit")
+        annotated = get_json(f"{root}/tags/{oid}", token=token)
+        require(isinstance(annotated, dict), "invalid annotated tag response")
+        obj = annotated.get("object")
+    raise ValueError("release tag nesting limit exceeded")
+
+
 def execute(args):
     repo, tag = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_REF_NAME"]
     run_id, attempt = int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"])
@@ -229,6 +251,8 @@ def execute(args):
         if args.phase == "verify":
             require(action=="none","GitHub Release incomplete")
             files=[]
+    # Check after reading both registries and before certifying or staging.
+    require_live_source(repo, tag, source, os.environ.get("GH_TOKEN"))
     if files:
         stage(args.assets,args.output,files,expected)
     print(f"Recovery phase={args.phase} action={action}, missing={len(files)} (no publication performed)")

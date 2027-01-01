@@ -219,8 +219,8 @@ class VersionWorkflowTest(unittest.TestCase):
             self.assertNotIn('pypa/gh-action-pypi-publish', workflow)
             self.assertNotIn('secrets: inherit', workflow)
             self.assertNotIn('@ci-v1', workflow)
-        for privileged in ('id-token: write', 'contents: write'):
-            self.assertEqual(release.count(privileged), 1)
+        self.assertEqual(release.count('id-token: write'), 1)
+        self.assertEqual(release.count('contents: write'), 2)  # guard visibility + GitHub publication
         self.assertIn("needs.release-assets.result == 'success'", release)
         self.assertIn("needs.publish.result == 'success'", release)
         self.assertIn('release-status:', release)
